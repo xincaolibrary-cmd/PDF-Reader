@@ -7,6 +7,13 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
 import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.View;
@@ -137,10 +144,10 @@ public class MainActivity extends ComponentActivity {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 if (chooser != null) chooser.onReceiveValue(null);
                 chooser = cb;
-                boolean zip = String.join(",", p.getAcceptTypes()).contains("zip");
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(zip ? "*/*" : "application/pdf")
+                String want = String.join(",", p.getAcceptTypes());
+                boolean pdf = want.contains("pdf"), image = want.contains("image/"); // backups and certificates have no type that every file app agrees on
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(pdf ? "application/pdf" : image ? "image/*" : "*/*")
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
-                if (zip) i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"});
                 try { pick.launch(i); } catch (ActivityNotFoundException e) { chooser = null; return false; }
                 return true;
             }
@@ -207,6 +214,26 @@ public class MainActivity extends ComponentActivity {
         if (all != null) for (File f : all) f.delete();
     }
 
+    /** Gives Android the finished PDF to print. */
+    private class PrintFile extends PrintDocumentAdapter {
+        private final File file;
+        private final String name;
+        PrintFile(File file, String name) { this.file = file; this.name = name; }
+        @Override public void onLayout(PrintAttributes was, PrintAttributes now, CancellationSignal stop, LayoutResultCallback done, Bundle extras) {
+            if (stop.isCanceled()) done.onLayoutCancelled();
+            else done.onLayoutFinished(new PrintDocumentInfo.Builder(name + ".pdf").setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), false);
+        }
+        @Override public void onWrite(PageRange[] pages, ParcelFileDescriptor to, CancellationSignal stop, WriteResultCallback done) {
+            io.execute(() -> {
+                try (InputStream in = new FileInputStream(file); OutputStream o = new FileOutputStream(to.getFileDescriptor())) {
+                    copy(in, o);
+                    runOnUiThread(() -> done.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES}));
+                } catch (Exception e) { runOnUiThread(() -> done.onWriteFailed("The document could not be printed.")); }
+            });
+        }
+        @Override public void onFinish() { file.delete(); }
+    }
+
     /** What the page may ask for. Only the app's own pages are ever loaded here. */
     private class Bridge {
         @JavascriptInterface public void ready() {
@@ -236,6 +263,22 @@ public class MainActivity extends ComponentActivity {
                 asked = id;
                 try { keep.launch(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, name)); }
                 catch (ActivityNotFoundException e) { reply(id, "This tablet has no app for saving files.", null); }
+            });
+        }
+
+        /** Opens Android's print window with the file that was just sent over. */
+        @JavascriptInterface public void filePrint(int id, String name) throws Exception {
+            outStream.close();
+            outStream = null;
+            File job = new File(getCacheDir(), "printing-" + System.currentTimeMillis() + ".pdf");
+            File[] old = getCacheDir().listFiles((d, n) -> n.startsWith("printing-"));
+            if (old != null) for (File f : old) if (f.lastModified() < System.currentTimeMillis() - 86400000L) f.delete();
+            if (!out.renameTo(job)) { reply(id, "The document could not be printed.", null); return; }
+            runOnUiThread(() -> {
+                PrintManager m = (PrintManager) getSystemService(PRINT_SERVICE);
+                if (m == null) { reply(id, "This tablet cannot print.", null); return; }
+                m.print(name, new PrintFile(job, name), null);
+                reply(id, null, "printing");
             });
         }
 

@@ -58,6 +58,7 @@
     <button class="ic" id="light" data-i="moon" aria-label="Page colour"></button>
     <button class="ic" id="full" data-i="full" aria-label="Full screen"></button>
     <button class="ic" id="save" data-i="save" aria-label="Save a marked-up copy"></button>
+    <button class="ic" id="more" data-i="more" aria-label="Print and pages" aria-haspopup="true"></button>
   </header>
   <form id="findBar" hidden>
     <input type="search" id="query" placeholder="Search in document" aria-label="Search in document" autocomplete="off">
@@ -74,6 +75,10 @@
       <button class="ic" data-tool="pen" data-i="pen" aria-label="Pen"></button>
       <button class="ic" data-tool="line" data-i="line" aria-label="Line"></button>
       <button class="ic" data-tool="shape" data-i="shape" aria-label="Shapes and clouds"></button>
+      <button class="ic" data-tool="type" data-i="type" aria-label="Typewriter"></button>
+      <button class="ic" data-tool="tbox" data-i="tbox" aria-label="Text box"></button>
+      <button class="ic" data-tool="sign" data-i="sign" aria-label="Signature"></button>
+      <button class="ic" data-tool="redact" data-i="redact" aria-label="Redact"></button>
       <button class="ic" data-tool="note" data-i="note" aria-label="Note"></button>
       <button class="ic" data-tool="erase" data-i="eraser" aria-label="Eraser"></button>
       <hr>
@@ -83,6 +88,7 @@
     <div id="view" tabindex="0"><div id="pages"></div></div>
     <div id="opts" hidden></div>
     <div id="selbar" hidden></div>
+    <div id="menu" hidden></div>
     <aside id="panel" hidden>
       <div class="tabs"><button id="tabToc">Contents</button><button id="tabMarks">Markups</button><button class="ic" id="panelX" data-i="x" aria-label="Close panel"></button></div>
       <div id="panelBody"></div>

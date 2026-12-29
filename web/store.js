@@ -122,7 +122,15 @@ export async function openMarks(id) {
   marks = found; watchMarks();
 }
 export function closeMarks() { unsubMarks?.(); unsubMarks = null; openId = null; marks = new Map(); }
-export const items = page => Object.values(marks.get(page)?.items || {}).filter(i => !i.del).sort((a, b) => a.at - b.at);
+export const items = page => Object.values(marks.get(page)?.items || {}).filter(i => !i.del && i.k !== 'rot').sort((a, b) => a.at - b.at);
+// How far a page has been turned is kept beside its marks, so it syncs and undoes like one.
+export const turned = page => { const i = marks.get(page)?.items.rot; return i && !i.del ? i.r : 0; };
+export const turnItem = page => { const i = marks.get(page)?.items.rot; return i && !i.del ? i : null; };
+export async function addMarks(id, list) { // marks for a PDF that is not open
+  const by = new Map(); for (const { page, item } of list) by.set(page, { ...by.get(page), [item.id]: copy(item) });
+  for (const [page, items] of by) { await mergeMarks(id, page, items); const r = await local.get('marks', id + ':' + page); if (r) { r.dirty = Object.keys(r.items); await local.put('marks', id + ':' + page, r); } }
+  queue(500);
+}
 export const allItems = () => [...marks.keys()].sort((a, b) => a - b).flatMap(p => items(p).map(item => ({ page: p, item })));
 
 export function putItem(page, item) {

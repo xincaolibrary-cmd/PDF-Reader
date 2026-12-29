@@ -2,6 +2,6 @@
   "name": "pdf-reader-app",
   "private": true,
   "type": "module",
-  "scripts": { "start": "npx --yes http-server web -c-1", "test": "node tests/markup.mjs && node tests/drive.mjs && node tests/app.mjs" },
+  "scripts": { "start": "npx --yes http-server web -c-1", "test": "node tests/markup.mjs && node tests/drive.mjs && node tests/app.mjs && node tests/features.mjs && node tests/redaction.mjs && node tests/signing.mjs" },
   "devDependencies": { "playwright": "1.63.0" }
 }

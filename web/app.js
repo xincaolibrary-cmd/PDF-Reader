@@ -3,6 +3,10 @@ import { markedCopy, samplePdf } from './export.js';
 import { googleDrive, callNative } from './providers.js';
 import { repository } from './config.js';
 import { arrowHead, outlineOf, cloudCurve, polyOf } from './shapes.js';
+import { fitText, widthOf, FACE, LEAD, PAD } from './text.js';
+import { findHeadings } from './toc.js';
+import * as Sign from './sign.js';
+import * as Cert from './certify.js';
 
 const $ = id => document.getElementById(id);
 const h = (tag, props = {}, ...kids) => {
@@ -25,6 +29,7 @@ const ICON = {
   shape: 'M4 4h10v10H4zM14 9.5a5.5 5.5 0 11-4.5 10', rect: 'M4 6h16v12H4z', ellipse: 'M12 5.5c5 0 9 2.9 9 6.5s-4 6.5-9 6.5-9-2.9-9-6.5 4-6.5 9-6.5z', tri: 'M12 4l9 16H3z', poly: 'M5 9l8-5 7 6-3 9H7z',
   cloud: 'M6 8a3 3 0 015-2 3 3 0 015 0 3 3 0 013 4 3 3 0 010 5 3 3 0 01-4 3 3 3 0 01-5 0 3 3 0 01-5-2 3 3 0 01-1-5 3 3 0 012-3z', pcloud: 'M5 10a2.5 2.5 0 012-4 2.5 2.5 0 014-2 2.5 2.5 0 014 1 2.5 2.5 0 014 3 2.5 2.5 0 01-1 5 2.5 2.5 0 01-2 4 2.5 2.5 0 01-4 2 2.5 2.5 0 01-5-1 2.5 2.5 0 01-2-4 2.5 2.5 0 010-4z', marker: 'M9 14l8-10 4 3-8 10zM9 14l-2 4 1 1 5-2M4 21h9', pen: 'M4 20l1-4L16 5l3 3L8 19zM13.5 7.5l3 3',
   line: 'M5 19L19 5', note: 'M5 4h14v11l-5 5H5zM14 20v-5h5M8.5 9h7M8.5 12.5h4', eraser: 'M8 19l-4-4 10-10 6 6-8 8zM9 10l6 6M8 19h12',
+  type: 'M5 7V5h14v2M12 5v14M9 19h6', tbox: 'M3 5h18v14H3zM8 10V9h8v1M12 9v7', sign: 'M3 17c3-1 6-12 8-12s-3 11-1 11 3-5 4-5 0 5 2 5 2-2 4-2M3 21h18', redact: 'M4 4h16v16H4zM7 9h10v6H7zM8 10h8M8 12h8M8 14h8', page: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h.01M12 12h.01M15 12h.01',
   undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 010 10h-3', redo: 'M16 5l4 4-4 4M20 9H10a5 5 0 000 10h3', more: 'M12 6h.01M12 12h.01M12 18h.01',
 };
 const icon = n => { const g = s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); g.append(s('path', { d: ICON[n], ...(n === 'more' ? { 'stroke-width': 3 } : {}) })); return g; };
@@ -32,6 +37,7 @@ document.querySelectorAll('[data-i]').forEach(e => { e.append(icon(e.dataset.i))
 
 // ---------- small preferences, kept per device
 const pref = { zoom: 1, light: 'day', finger: true, penSeen: false, arrow: false, tab: 'marks', shape: { c: '#d92121', w: 2, kind: 'rect', fill: false },
+  type: { c: '#1c1c1c', fs: 12 }, tbox: { c: '#1c1c1c', fs: 12, fill: false }, redact: {}, sign: { c: '#1f3fd6' }, sigw: 170,
   hl: { c: '#ffd91a' }, pen: { c: '#1f3fd6', w: 2 }, line: { c: '#d92121', w: 2 }, note: { c: '#ffd91a' } };
 try { Object.assign(pref, JSON.parse(localStorage.getItem('prefs') || '{}')); } catch {}
 const keep = () => { try { localStorage.setItem('prefs', JSON.stringify(pref)); } catch {} };
@@ -100,7 +106,7 @@ async function menu(b) {
   if (a === 'rename') { const t = await ask({ title: 'Rename', value: b.title, ok: 'Save' }); if (t?.trim()) S.editBook(b.id, { title: t.trim() }); }
   if (a === 'remove' && await ask({ title: `Remove “${b.title}”?`, text: usesDrive ? 'The PDF and its markups will be removed from this app on all your devices. The PDF goes to the bin in your Google Drive, where you can restore it for 30 days.' : inClaude && S.syncing() ? 'The PDF and its markups will be removed from this app on all your synced devices. This cannot be undone.' : 'The PDF and its markups will be removed from this app. This cannot be undone.', ok: 'Remove' })) S.removeBook(b.id);
 }
-async function add(files) {
+async function add(files, { stay, title, marks } = {}) {
   let last, n = 0;
   for (const f of files) {
     toast(files.length > 1 ? `Adding ${++n} of ${files.length}…` : 'Adding…', 0);
@@ -112,11 +118,12 @@ async function add(files) {
       await p.render({ canvas: c, viewport: v }).promise;
       const meta = await d.getMetadata().catch(() => null), t = meta?.info?.Title?.trim();
       const name = f.name.replace(/\.pdf$/i, '');
-      last = await S.addBook(id, blob, { name: f.name, title: t && t.length > 5 && !/^about:|:\/\/|untitled|microsoft|\.(docx?|indd|pdf)/i.test(t) ? t : name.replace(/_/g, ' '), pages: d.numPages, thumb: c.toDataURL('image/jpeg', .75), added: Date.now() });
+      last = await S.addBook(id, blob, { name: f.name, title: title || (t && t.length > 5 && !/^about:|:\/\/|untitled|microsoft|\.(docx?|indd|pdf)/i.test(t) ? t : name.replace(/_/g, ' ')), pages: d.numPages, thumb: c.toDataURL('image/jpeg', .75), added: Date.now() });
+      if (marks?.length) await S.addMarks(id, marks);
       d.loadingTask.destroy(); hush();
     } catch (e) { console.error(e); toast(e?.name === 'QuotaExceededError' ? 'This device has no space left for that PDF.' : `“${f.name}” could not be opened as a PDF.`, 7000); }
   }
-  if (last && files.length === 1) open(last.id);
+  if (last && stay) toast(`Added “${last.title}” to your library.`); else if (last && files.length === 1) open(last.id);
 }
 $('add').onchange = async e => { const f = [...e.target.files]; e.target.value = ''; add(f); };
 $('filter').oninput = drawLibrary;
@@ -175,7 +182,7 @@ async function open(id) {
     if (my !== opening) return d.loadingTask.destroy();
     await shut();
     pdf = d; book = b; undoS = []; redoS = [];
-    await S.openMarks(id);
+    await S.openMarks(id); headings = null;
     const start = { ...b.pos };
     pages = [];
     // sizes of every page come first, so scrolling and jumping are exact
@@ -183,7 +190,7 @@ async function open(id) {
       const some = i > 3000 ? Array.from({ length: Math.min(60, d.numPages - i + 1) }, () => pages[0].vp)
         : await Promise.all(Array.from({ length: Math.min(60, d.numPages - i + 1) }, (_, k) => d.getPage(i + k).then(p => p.getViewport({ scale: 1 }))));
       if (my !== opening) return;
-      some.forEach(vp => pages.push({ n: pages.length + 1, vp, w: vp.width, h: vp.height }));
+      some.forEach(vp => { const p = { n: pages.length + 1, vp0: vp }; pages.push(p); turn(p); });
     }
     $('library').hidden = true; $('reader').hidden = false; $('title').textContent = b.title; $('pageOf').textContent = 'of ' + pages.length;
     pagesEl.replaceChildren(...pages.map(p => {
@@ -200,7 +207,7 @@ async function open(id) {
   } catch (e) { if (my === opening) { console.error(e); toast(/destroy/i.test(e?.message) ? 'The PDF was not opened.' : e?.message?.startsWith('T') ? e.message : 'This PDF could not be opened.', 8000); } }
 }
 async function shut() {
-  finishPoly(true); closePop(); closeFind(); $('selbar').hidden = true;
+  endType(); hideMenu(); finishPoly(true); closePop(); closeFind(); $('selbar').hidden = true;
   if (book) savePos();
   io.disconnect(); pages.forEach(unmount); pages = []; pagesEl.replaceChildren();
   S.closeMarks(); book = null; const d = pdf; pdf = null; await d?.loadingTask.destroy();
@@ -212,8 +219,21 @@ async function leave() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   drawLibrary();
 }
-$('back').onclick = () => { renew(); if (location.hash === '#reading') history.back(); setTimeout(() => { if (book) leave(); }, 150); };
+$('back').onclick = () => { renew(); const b = book; if (location.hash === '#reading') history.back(); setTimeout(() => { if (b && book === b) leave(); }, 150); };
 addEventListener('hashchange', () => { if (location.hash !== '#reading' && book) leave(); });
+
+// ---------- turning pages
+function turn(p) { // puts the page at its saved angle; true if that changed anything
+  const r = S.turned(p.n); if (p.turned === r) return false; p.turned = r;
+  p.vp = r ? p.vp0.clone({ rotation: (p.vp0.rotation + r) % 360 }) : p.vp0; p.w = p.vp.width; p.h = p.vp.height;
+  if (!p.el) return true;
+  p.el.style.setProperty('--w', p.w); p.el.style.setProperty('--h', p.h); const live = near.has(p); if (sel?.p === p) closePop(); unmount(p); if (live) { near.add(p); mount(p); paint(); } return true;
+}
+function rotate(list, by) {
+  endType(); closePop(); finishPoly(true); const done = [], here = current().n;
+  for (const n of list) { const before = S.turnItem(n), after = S.putItem(n, { id: 'rot', k: 'rot', at: 0, note: '', c: '#000000', w: 0, p: [-90, -90, -90, -90], r: (S.turned(n) + by + 360) % 360 }); done.push({ page: n, before, after }); }
+  commit(done); goto(here);
+}
 
 // ---------- scale and position
 const fit = () => Math.min(view.clientWidth - 24, 940) / Math.max(...pages.slice(0, 50).map(p => p.w));
@@ -232,7 +252,7 @@ function setScale(v, cx, cy) {
   scale = v; applyScale();
   const a = p.el.getBoundingClientRect();
   view.scrollLeft += a.left + fx * a.width - cx; view.scrollTop += a.top + fy * a.height - cy;
-  pref.zoom = scale / fit(); keep(); placePop(); laterPaint();
+  pref.zoom = scale / fit(); keep(); placePop(); if (typing) placeType(); laterPaint();
 }
 function goto(n, f = 0, center) {
   const p = pages[clamp(n, 1, pages.length) - 1]; if (!p) return;
@@ -262,7 +282,7 @@ const sizeWatch = new ResizeObserver(() => {
   if (!pages.length || view.clientWidth === lastW) return;
   lastW = view.clientWidth;
   const p = pageAt(view.scrollTop + 20), f = (view.scrollTop - p.el.offsetTop) / p.el.offsetHeight;
-  scale = fit() * pref.zoom; applyScale(); view.scrollTop = p.el.offsetTop + f * p.el.offsetHeight; placePop(); laterPaint();
+  scale = fit() * pref.zoom; applyScale(); view.scrollTop = p.el.offsetTop + f * p.el.offsetHeight; placePop(); if (typing) placeType(); laterPaint();
 });
 sizeWatch.observe(view);
 $('zoomIn').onclick = () => setScale(scale * 1.2); $('zoomOut').onclick = () => setScale(scale / 1.2); $('zoomFit').onclick = () => setScale(fit());
@@ -291,6 +311,7 @@ function mount(p) {
 function unmount(p) {
   near.delete(p); p.task?.cancel(); p.tl?.cancel();
   if (sel?.p === p) closePop();
+  if (typing?.p === p) return;
   if (stroke?.p === p) return; // never pull a page out from under the pen
   if (corners?.p === p) return;
   for (const k of ['cv', 'svg', 'finds', 'text', 'links']) { p[k]?.remove(); if (k === 'cv' && p.cv) p.cv.width = 0; p[k] = null; }
@@ -315,9 +336,9 @@ async function paintPage(p) {
     const pg = await doc.getPage(p.n); if (!p.svg || doc !== pdf) return;
     let k = want * (devicePixelRatio || 1); k = Math.min(k, Math.sqrt(14e6 / (p.w * p.h)));
     const cv = h('canvas', { width: Math.round(p.w * k), height: Math.round(p.h * k) });
-    p.task = pg.render({ canvas: cv, viewport: pg.getViewport({ scale: k }) });
+    const vp = p.vp.clone({ scale: k }); p.task = pg.render({ canvas: cv, viewport: vp });
     await p.task.promise; p.task = null;
-    if (!p.svg || doc !== pdf) { cv.width = 0; return; }
+    if (!p.svg || doc !== pdf || vp.rotation !== p.vp.rotation) { cv.width = 0; return; }
     if (p.cv) { p.cv.replaceWith(cv); p.cv.width = 0; } else p.el.prepend(cv);
     p.cv = cv; p.at = want;
     if (!p.divs && !p.textBusy) { p.textBusy = true; addText(p, pg, doc).catch(e => e?.name !== 'AbortException' && console.warn(e)); }
@@ -362,7 +383,29 @@ const shapeD = (kind, v, w) => {
   if (kind === 'cloud' || kind === 'pcloud') { const { start, curves } = cloudCurve(pts, w); return `M${start}` + curves.map(c => `C${c}`).join('') + 'z'; }
   return `M${pts.join('L')}z`;
 };
+// Text and signatures sit in a frame that stays upright for the way the page was turned when they were made.
+function pose(p, m) {
+  const [a, b, c, d] = box(p, m.p), t = ((p.vp.rotation - m.r) % 360 + 360) % 360, side = t % 180;
+  return { x: (a + c) / 2, y: (b + d) / 2, t, W: side ? d - b : c - a, H: side ? c - a : d - b };
+}
+function resized(p, m, W, H) { // same top left corner, new size
+  const f = pose(p, m), a = f.t * Math.PI / 180, C = Math.round(Math.cos(a)), Z = Math.round(Math.sin(a)), u = (W - f.W) / 2, v = (H - f.H) / 2;
+  const x = f.x + u * C - v * Z, y = f.y + u * Z + v * C, hw = (C ? W : H) / 2, hh = (C ? H : W) / 2; return [...toPdf(p, x - hw, y - hh), ...toPdf(p, x + hw, y + hh)];
+}
+function boxed(p, m) { // typed text, signatures and areas to redact
+  if (m.k === 'redact') { const [a, b, c, d] = box(p, m.p); return s('rect', { x: a, y: b, width: c - a, height: d - b, fill: '#000', 'fill-opacity': .55, stroke: '#d92121', 'stroke-width': 1.5 }); }
+  const f = pose(p, m), g = s('g', { transform: `translate(${f.x} ${f.y}) rotate(${f.t}) translate(${-f.W / 2} ${-f.H / 2})` }), c = m.f ? m.c : tint(m.c);
+  if (m.k === 'text') {
+    const pad = m.box ? PAD : 0; if (m.box) g.append(s('rect', { x: .5, y: .5, width: f.W - 1, height: f.H - 1, fill: m.f ? '#fff' : 'none', stroke: c, 'stroke-width': 1 }));
+    fitText(m, f.W, f.H).lines.forEach((l, i) => { if (!l.trim()) return; const t = s('text', { x: pad, y: pad + m.fs + i * m.fs * LEAD, 'font-size': m.fs, 'font-family': FACE, fill: c, textLength: widthOf(l, m.fs), lengthAdjust: 'spacingAndGlyphs' }); t.style.whiteSpace = 'pre'; t.textContent = l; g.append(t); });
+  } else if (m.img?.startsWith('data:image/png;base64,')) g.append(s('image', { href: m.img, width: f.W, height: f.H, preserveAspectRatio: 'none' }));
+  else if (m.v) { const k = s('path', { d: Sign.signPath(m.v), transform: `scale(${f.W / m.sw} ${f.H / m.sh2})`, fill: 'none', stroke: c, 'stroke-width': m.pen, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }); g.append(k); }
+  else { const t = s('text', { x: f.W / 2, y: f.H / 2 + 4, 'text-anchor': 'middle', 'font-size': Math.min(12, f.W / 9), 'font-family': FACE, fill: c }); t.textContent = 'Digital signature'; g.append(s('rect', { x: .5, y: .5, width: f.W - 1, height: f.H - 1, fill: 'none', stroke: c, 'stroke-dasharray': '4 3' }), t); }
+  return g;
+}
+const BOXED = /^(text|sign|redact)$/;
 function shape(p, m) {
+  if (BOXED.test(m.k)) { const o = s('g', {}); o.append(boxed(p, m)); return o; }
   const g = s('g', {}), c = tint(m.c);
   if (m.k === 'hl') {
     g.setAttribute('class', 'soft');
@@ -386,7 +429,7 @@ function shape(p, m) {
 }
 function drawMarks(p) {
   if (!p?.svg) return;
-  p.svg.replaceChildren(...S.items(p.n).map(m => { const g = shape(p, m); g.dataset.id = m.id; return g; }));
+  p.svg.replaceChildren(...S.items(p.n).filter(m => typing?.m.id !== m.id).map(m => { const g = shape(p, m); g.dataset.id = m.id; return g; }));
   if (sel?.p === p) outline();
 }
 const bounds = (p, m) => {
@@ -402,7 +445,7 @@ function hit(p, x, y, slack) { // topmost mark under a point, in page units
   const near = slack / scale;
   return S.items(p.n).reverse().find(m => {
     const b = bounds(p, m); if (x < b[0] - near || y < b[1] - near || x > b[2] + near || y > b[3] + near) return false;
-    if (m.k === 'note') return true;
+    if (m.k === 'note' || BOXED.test(m.k)) return true;
     if (m.k === 'hl') return m.q.some(q => { const r = box(p, q); return x >= r[0] - 2 && x <= r[2] + 2 && y >= r[1] - 1 && y <= r[3] + 1; });
     if (m.k === 'shape') {
       const o = outlineOf(m.sh, flat(p, m.p)), edge = o.some((a, i) => distSeg(x, y, a, o[(i + 1) % o.length]) <= m.w / 2 + near + (/cloud/.test(m.sh) ? 8 : 0));
@@ -431,12 +474,13 @@ function addMark(p, m) { const it = S.putItem(p.n, { id: newId(), at: Date.now()
 
 // ---------- tools
 function setTool(t) {
-  finishPoly(true); tool = t; closePop(); getSelection()?.removeAllRanges(); $('selbar').hidden = true;
+  endType(); finishPoly(true); tool = t; closePop(); getSelection()?.removeAllRanges(); $('selbar').hidden = true;
   document.querySelectorAll('[data-tool]').forEach(b => press(b, b.dataset.tool === t));
   view.classList.toggle('draw', t !== 'read'); view.classList.toggle('pan', t === 'pan'); view.classList.toggle('erase', t === 'erase'); drawOpts();
+  if (t === 'sign' && !Sign.saved().length && !Cert.kept()) toast('Choose how your signature looks, then tap where it goes. You add the certificate when you sign.', 7000);
 }
 $('rail').addEventListener('click', e => { const t = e.target.closest('[data-tool]')?.dataset.tool; if (t) setTool(t === tool ? 'read' : t); });
-for (const id of ['rail', 'opts']) $(id).addEventListener('click', e => { if (e.detail) view.focus({ preventScroll: true }); }); // so the space bar pans instead of pressing the last button
+for (const id of ['rail', 'opts']) $(id).addEventListener('click', e => { if (typing) typing.ta.focus({ preventScroll: true }); else if (e.detail && !$('ask').open) view.focus({ preventScroll: true }); }); // so the space bar pans instead of pressing the last button
 const swatch = (list, now, pick) => list.map(([c, name]) => { const b = h('button', { className: 'sw', type: 'button', title: name, onclick: () => pick(c), attrs: { 'aria-label': name, 'aria-pressed': c === now } }); b.style.setProperty('--c', c); return b; });
 function drawOpts() {
   const o = $('opts'), k = pref[tool], kids = [], sep = () => h('span', { className: 'sep' });
@@ -449,10 +493,55 @@ function drawOpts() {
     kids.push(...swatch(INKS, k.c, c => { k.c = c; keep(); drawOpts(); }), sep(), ...WIDTHS.map(([w, name]) => {
       const b = h('button', { className: 'wd', title: name, onclick() { k.w = w; keep(); drawOpts(); }, attrs: { 'aria-label': name + ' line', 'aria-pressed': k.w === w } }); b.style.setProperty('--px', w * 1.3 + 1); return b; }));
   }
+  if (tool === 'type' || tool === 'tbox') {
+    const redo = () => { keep(); if (typing) { Object.assign(typing.m, { c: k.c, fs: k.fs, f: tool === 'tbox' && k.fill ? 1 : 0 }); placeType(); } drawOpts(); };
+    kids.push(...swatch(INKS, k.c, c => { k.c = c; redo(); }), sep(), ...sizer(k.fs, v => { k.fs = v; redo(); }));
+    if (tool === 'tbox') kids.push(sep(), h('button', { className: 'tx', textContent: 'White fill', onclick() { k.fill = !k.fill; redo(); }, attrs: { 'aria-pressed': k.fill } }));
+  }
+  if (tool === 'redact') kids.push(h('span', { className: 'hint', textContent: 'Drag over what to remove. It is cut out of copies you save, print or extract.' }));
+  if (tool === 'sign') {
+    const all = Sign.saved(); if (!(k.i < all.length)) k.i = all.length ? 0 : -1;
+    const look = (i, el, name) => { const b = h('button', { className: 'look', title: name, onclick() { k.i = i; keep(); drawOpts(); }, attrs: { 'aria-label': name, 'aria-pressed': k.i === i } }); b.append(el); return b; };
+    kids.push(...all.map((g, i) => { let el; if (g.img) el = h('img', { src: g.img, alt: '' }); else { el = s('svg', { viewBox: `0 0 ${g.w} ${g.h}` }); el.append(s('path', { d: Sign.signPath(g.v), fill: 'none', stroke: 'currentColor', 'stroke-width': g.pen * 1.4 })); } return look(i, el, `Signature ${i + 1}`); }),
+      look(-1, h('span', { textContent: 'Name only' }), 'Name and date only'), sep(),
+      h('button', { className: 'tx', textContent: 'Draw new', async onclick() { const g = await Sign.newSignature($('ask')); if (!g) return; const l = [...Sign.saved(), g].slice(-4); try { Sign.store(l); k.i = l.length - 1; keep(); } catch { toast('This device has no space left for another signature.'); } drawOpts(); } }));
+    if (k.i >= 0) kids.push(h('button', { className: 'tx', textContent: 'Remove', async onclick() { if (!await ask({ title: 'Remove this signature?', text: 'It is taken out of this list. Places where you already used it do not change.', ok: 'Remove' })) return; Sign.store(all.filter((_, i) => i !== k.i)); k.i = -1; keep(); drawOpts(); } }));
+    kids.push(h('button', { className: 'tx', textContent: 'Certificate', onclick: () => certificate() }));
+  }
   if (tool === 'line') kids.push(sep(), h('button', { className: 'tx', textContent: 'Arrow', onclick() { pref.arrow = !pref.arrow; keep(); drawOpts(); }, attrs: { 'aria-pressed': pref.arrow } }));
   if (tool === 'shape') kids.push(sep(), h('button', { className: 'tx', textContent: 'Fill', onclick() { k.fill = !k.fill; keep(); drawOpts(); }, attrs: { 'aria-pressed': k.fill } }));
-  if (['hl', 'pen', 'line', 'shape', 'erase'].includes(tool) && navigator.maxTouchPoints) kids.push(kids.length ? sep() : '', h('button', { className: 'tx', id: 'finger', textContent: pref.finger ? 'Finger draws' : 'Finger scrolls', title: 'Choose what one finger does. Two fingers always move and zoom.', onclick() { pref.finger = !pref.finger; keep(); drawOpts(); }, attrs: { 'aria-pressed': pref.finger } }));
+  if (['hl', 'pen', 'line', 'shape', 'tbox', 'redact', 'erase'].includes(tool) && navigator.maxTouchPoints) kids.push(kids.length ? sep() : '', h('button', { className: 'tx', id: 'finger', textContent: pref.finger ? 'Finger draws' : 'Finger scrolls', title: 'Choose what one finger does. Two fingers always move and zoom.', onclick() { pref.finger = !pref.finger; keep(); drawOpts(); }, attrs: { 'aria-pressed': pref.finger } }));
   o.replaceChildren(...kids); o.hidden = !kids.length;
+}
+
+const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];
+const sizer = (now, pick) => [h('button', { className: 'tx', type: 'button', textContent: 'A−', onclick: () => pick(SIZES.findLast(v => v < now) || 8), attrs: { 'aria-label': 'Smaller text' } }), h('span', { className: 'hint', textContent: now }), h('button', { className: 'tx', type: 'button', textContent: 'A+', onclick: () => pick(SIZES.find(v => v > now) || 72), attrs: { 'aria-label': 'Larger text' } })];
+
+// ---------- typing on the page
+let typing = null, typedAt = 0;
+function startType(p, m, old) {
+  endType(); closePop(); const ta = h('textarea', { className: 'typing' + (m.box ? ' box' : ''), value: m.tx, spellcheck: false, attrs: { 'aria-label': m.box ? 'Text box' : 'Typed text', wrap: m.box ? 'soft' : 'off' } });
+  typing = { p, m: { ...m }, old, ta, minH: old ? 0 : pose(p, m).H }; ta.oninput = placeType; p.el.append(ta); drawMarks(p); placeType(); ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length);
+  const r = ta.getBoundingClientRect(), v = view.getBoundingClientRect(); if (r.bottom > v.bottom - 90) view.scrollTop += r.bottom - v.bottom + 90;
+}
+function placeType() {
+  const { p, m, ta, minH } = typing; m.tx = ta.value; const f0 = pose(p, m), n = fitText(m, f0.W, minH); m.p = resized(p, m, n.W, n.H);
+  const f = pose(p, m), extra = m.box ? 0 : m.fs * 1.5, W = f.W + extra, a = f.t * Math.PI / 180, x = f.x + extra / 2 * Math.cos(a), y = f.y + extra / 2 * Math.sin(a); // room for the next letter
+  ta.style.cssText = `left:${x * scale}px;top:${y * scale}px;width:${W * scale}px;height:${f.H * scale}px;font:${m.fs * scale}px/${LEAD} ${FACE};padding:${(m.box ? PAD : 0) * scale}px;color:${m.f ? m.c : tint(m.c)};caret-color:${m.f ? m.c : tint(m.c)};background:${m.f ? '#fff' : 'transparent'};transform:translate(-50%,-50%) rotate(${f.t}deg)`;
+}
+function endType() {
+  const k = typing; if (!k) return; typing = null; typedAt = Date.now(); const { p, m, old } = k, tx = k.ta.value.replace(/\s+$/, ''); k.ta.remove();
+  if (!tx.trim()) { if (old) { S.removeItem(p.n, old); commit([{ page: p.n, before: old, after: null }]); } }
+  else { m.tx = tx; const f = pose(p, m), n = fitText(m, f.W, k.minH || f.H); m.p = resized(p, m, n.W, n.H); if (!old) addMark(p, m); else if (JSON.stringify([old.tx, old.c, old.fs, old.f]) !== JSON.stringify([m.tx, m.c, m.fs, m.f])) commit([{ page: p.n, before: old, after: S.putItem(p.n, m) }]); }
+  if (!near.has(p)) unmount(p); else drawMarks(p);
+}
+function newText(p, x, y, w, hh) {
+  const boxy = tool === 'tbox', k = pref[tool], fs = k.fs; if (boxy) { w = Math.max(w, 40); hh = Math.max(hh, fs * LEAD + 2 * PAD); } else { w = fs; hh = fs * LEAD; y -= fs * .7; }
+  startType(p, { k: 'text', box: boxy ? 1 : 0, tx: '', c: k.c, w: 0, fs, f: boxy && k.fill ? 1 : 0, r: p.vp.rotation, p: [...toPdf(p, x, y), ...toPdf(p, x + w, y + hh)] });
+}
+function putSignature(p, x, y) {
+  const g = Sign.saved()[pref.sign.i], sw = g?.w || 200, sh2 = g?.h || 56, k = Math.min(pref.sigw / sw, p.w * .8 / sw, 110 / sh2), W = sw * k, H = sh2 * k; x = clamp(x - W / 2, 0, p.w - W); y = clamp(y - H / 2, 0, p.h - H);
+  const it = addMark(p, { k: 'sign', c: g ? '#1c1c1c' : '#1f3fd6', w: 0, r: p.vp.rotation, p: [...toPdf(p, x, y), ...toPdf(p, x + W, y + H)], sw, sh2, ...(g?.img ? { img: g.img } : g ? { v: g.v, pen: g.pen } : {}) }); setTool('read'); select(p, it);
 }
 
 // ---------- text under the highlighter
@@ -492,7 +581,7 @@ const at = (p, e) => { const r = p.el.getBoundingClientRect(); return [(e.client
 const pageOf = e => { const el = e.target.closest?.('.page'); return el && pages[el.dataset.n - 1]; };
 
 view.addEventListener('pointerdown', e => {
-  if (e.target.closest('#pop') || !pages.length) return;
+  if (e.target.closest('#pop, .typing') || !pages.length) return; if (typing) endType();
   if (e.pointerType === 'pen' && !pref.penSeen) { pref.penSeen = true; pref.finger = false; keep(); drawOpts(); }
   if (stroke || pinch) return;
   if (tool === 'pan' && e.button === 0 || e.button === 1 || (spaceDown && e.button === 0)) { // drag the page itself
@@ -511,12 +600,12 @@ view.addEventListener('pointerdown', e => {
     const from = textAt(p, e); if (from && from.d < 40) textDrag = { id: e.pointerId, from };
     return;
   }
-  if (t === 'read' || t === 'note' || (e.button !== 0 && !rub) || (e.pointerType === 'touch' && !pref.finger)) return;
+  if (t === 'read' || t === 'note' || t === 'type' || t === 'sign' || (e.button !== 0 && !rub) || (e.pointerType === 'touch' && !pref.finger)) return;
   if (t === 'shape' && /^p/.test(pref.shape.kind)) return addCorner(p, x, y);
   closePop();
   stroke = { id: e.pointerId, type: e.pointerType, t, p, v: [[x, y]], gone: [] };
   if (t === 'erase') return rubOut(x, y);
-  const k = pref[t];
+  const k = t === 'redact' ? { c: '#d92121', w: 1.5, fill: true } : t === 'tbox' ? { c: pref.tbox.c, w: 1 } : pref[t]; stroke.wasTyping = Date.now() - typedAt < 60;
   if (t === 'hl') {
     if (p.divs) { const r = p.el.getBoundingClientRect(); stroke.rects = textRects(p); const c = caret(p, stroke.rects, e.clientX - r.left, e.clientY - r.top); if (c && c.d < 40) stroke.from = c; }
     stroke.el = s('g', { class: 'soft' });
@@ -571,8 +660,9 @@ view.addEventListener('pointermove', e => { if (corners && e.pointerType === 'mo
 
 // ---------- grab points on the selected mark: every corner of a shape, both ends of a line
 function knobs(m, p) {
-  if (m.k !== 'shape' && m.k !== 'line') return [];
+  if (!/^(shape|line|redact|sign)$/.test(m.k) && !m.box) return [];
   const v = flat(p, m.p);
+  if (m.k === 'sign') { const [a, b, c, d] = box(p, m.p), f = (c - a) / (d - b); return [{ x: c, y: d, set: (nx, ny) => { const w = Math.max(24, nx - a, (ny - b) * f); return [[a, b], [a + w, b + w / f]]; } }]; }
   if (m.k === 'line' || /^p/.test(m.sh)) return v.map(([x, y], i) => ({ x, y, set: (nx, ny) => v.map((q, j) => j === i ? [nx, ny] : q) }));
   const [[a, b], [c, d]] = v;
   return [[0, 0], [1, 0], [1, 1], [0, 1]].map(([i, j]) => ({ x: i ? c : a, y: j ? d : b, set: (nx, ny) => [[i ? a : nx, j ? b : ny], [i ? nx : c, j ? ny : d]] }));
@@ -616,10 +706,10 @@ addEventListener('pointermove', e => {
   if (t === 'pen' || (t === 'hl' && !stroke.from)) {
     for (const q of evs) { const c = at(p, q), l = v.at(-1); if (Math.hypot(c[0] - l[0], c[1] - l[1]) * scale < 1.2) continue; v.push(c); stroke.d = (stroke.d || `M${v[0]}`) + `L${c}`; }
     if (stroke.d) stroke.path.setAttribute('d', stroke.d);
-  } else if (t === 'shape') {
+  } else if (t === 'shape' || t === 'tbox' || t === 'redact') {
     v[1] = at(p, e).map((q, i) => clamp(q, 0, i ? p.h : p.w));
     if (e.shiftKey) { const n = Math.max(Math.abs(v[1][0] - v[0][0]), Math.abs(v[1][1] - v[0][1])); v[1] = v[1].map((q, i) => v[0][i] + Math.sign(q - v[0][i] || 1) * n); }
-    stroke.path.setAttribute('d', shapeD(pref.shape.kind, v, pref.shape.w));
+    stroke.path.setAttribute('d', shapeD(t === 'shape' ? pref.shape.kind : 'rect', v, pref.shape.w));
   } else if (t === 'line') {
     v[1] = straight(v[0], at(p, e), e.shiftKey); let d = `M${v[0]}L${v[1]}`;
     if (pref.arrow) { const k = arrowHead(v.flat(), pref.line.w); d += `M${k[0]} ${k[1]}L${v[1]}L${k[2]} ${k[3]}`; }
@@ -641,6 +731,11 @@ function endStroke(cancel) {
   if (!cancel) {
     if (t === 'pen') addMark(p, { k: 'ink', c: o.c, w: o.w, p: pts(thin(v, .25)) });
     else if (t === 'line') { if (v[1] && Math.hypot(v[1][0] - v[0][0], v[1][1] - v[0][1]) * scale > 6) addMark(p, { k: 'line', c: o.c, w: o.w, a: pref.arrow ? 1 : 0, p: pts(v) }); }
+    else if (t === 'tbox' || t === 'redact') {
+      const b = v[1] || v[0], x = Math.min(v[0][0], b[0]), y = Math.min(v[0][1], b[1]), w = Math.abs(b[0] - v[0][0]), hh = Math.abs(b[1] - v[0][1]), real = w * scale > 6 && hh * scale > 6;
+      if (t === 'redact') { if (real) addMark(p, { k: 'redact', c: '#d92121', w: 0, p: [...toPdf(p, x, y), ...toPdf(p, x + w, y + hh)] }); }
+      else if (real) newText(p, x, y, w, hh); else if (!k.wasTyping) newText(p, Math.min(x, p.w - 60), y, Math.min(200, p.w - Math.min(x, p.w - 60) - 6), 0);
+    }
     else if (t === 'shape') {
       const b = v[1] || v[0]; if (Math.abs(b[0] - v[0][0]) * scale > 6 && Math.abs(b[1] - v[0][1]) * scale > 6) { const tri = o.kind === 'tri';
         addMark(p, { k: 'shape', sh: tri ? 'poly' : o.kind, c: o.c, w: o.w, f: o.fill ? 1 : 0, p: pts(tri ? polyOf('tri', v) : v) }); }
@@ -653,7 +748,8 @@ addEventListener('pointerup', e => {
   if (drag?.id === e.pointerId) {
     const d = drag; drag = null;
     if (d.live && sel) {
-      swallow = Date.now(); const p = sel.p, after = S.putItem(p.n, { ...d.live, c: sel.m.c, note: sel.m.note }); commit([{ page: p.n, before: d.m, after }]); select(p, after);
+      swallow = Date.now(); const p = sel.p; if (d.live.box) { const f = pose(p, d.live), n = fitText(d.live, Math.max(f.W, 30), f.H); d.live.p = resized(p, d.live, n.W, n.H); } if (d.live.k === 'sign') { pref.sigw = pose(p, d.live).W; keep(); }
+      const after = S.putItem(p.n, { ...d.live, c: sel.m.c, note: sel.m.note }); commit([{ page: p.n, before: d.m, after }]); select(p, after);
     } else if (d.on && sel) {
       swallow = Date.now(); const q = []; for (const [x, y] of flat(sel.p, d.m.p)) q.push(...toPdf(sel.p, x + d.dx, y + d.dy));
       const p = sel.p, after = S.putItem(p.n, { ...d.m, p: q }); commit([{ page: p.n, before: d.m, after }]); select(p, after);
@@ -668,17 +764,20 @@ addEventListener('pointercancel', e => { if (stroke?.id === e.pointerId) endStro
 view.addEventListener('click', e => {
   if (e.target.closest('#pop, .links > *') && !(tool === 'note' && !e.target.closest('#pop'))) return;
   if (Date.now() - swallow < 80 || !getSelection().isCollapsed) return;
-  const p = pageOf(e); if (!p?.svg || !['read', 'note'].includes(tool)) return closePop();
+  const p = pageOf(e); if (!p?.svg || !['read', 'note', 'type', 'sign'].includes(tool)) return closePop();
+  if (e.target.closest('.typing')) return;
   const [x, y] = at(p, e), m = hit(p, x, y, e.pointerType === 'mouse' ? 5 : 12);
-  if (m) return select(p, m);
+  if (tool === 'type' && m?.k === 'text') return startType(p, m, m);
+  if (m && tool !== 'type' && tool !== 'sign') return select(p, m);
   const had = sel; closePop();
+  if (tool === 'type') return newText(p, x, y); if (tool === 'sign') return putSignature(p, x, y);
   if (tool === 'note' && !had) { const it = S.putItem(p.n, { id: newId(), at: Date.now(), k: 'note', c: pref.note.c, p: toPdf(p, clamp(x, 11, p.w - 11), clamp(y, 11, p.h - 11)), note: '' }); select(p, it, true); }
 });
 
 // two fingers move and zoom
 const two = t => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2, d: Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) || 1 });
 view.addEventListener('touchstart', e => {
-  if (e.target.closest('#pop')) return;
+  if (e.target.closest('#pop, .typing')) return;
   touches = e.touches.length; const stop = () => e.cancelable && e.preventDefault();
   if (stroke?.type === 'pen') return stop(); // resting palm
   if (touches === 2 && pan) pan = null;
@@ -716,13 +815,18 @@ function select(p, m, fresh) {
   const change = o => { sel.m = S.putItem(p.n, { ...sel.m, ...o }); };
   const ta = h('textarea', { id: 'noteText', value: m.note || '', placeholder: 'Write a note', oninput() { clearTimeout(noteT); noteT = setTimeout(() => sel?.m.id === m.id && change({ note: ta.value }), 300); }, attrs: { 'aria-label': 'Note' } });
   sel.flush = () => { clearTimeout(noteT); if (ta.value !== (sel.m.note || '')) change({ note: ta.value }); };
-  const colours = () => h('div', { className: 'in' }, ...swatch(m.k === 'hl' || m.k === 'note' || m.hl ? SOFT : INKS, sel.m.c, c => { sel.flush(); change({ c }); row.replaceWith(row = colours()); }));
+  const colours = () => m.k === 'redact' || m.img ? h('p', { className: 'hint', textContent: m.img ? 'Signature' : 'This area is cut out of copies you save, print or extract. The PDF in your library keeps it.' }) : h('div', { className: 'in' }, ...swatch(m.k === 'hl' || m.k === 'note' || m.hl ? SOFT : INKS, sel.m.c, c => { sel.flush?.(); change({ c }); row.replaceWith(row = colours()); }));
   let row = colours();
   const btn = (t, fn) => h('button', { className: 'tx', textContent: t, onclick: fn });
-  pop = h('div', { id: 'pop' }, row, ta, h('div', { className: 'in' },
+  if (BOXED.test(m.k)) sel.flush = null;
+  const size = () => h('div', { className: 'in' }, ...sizer(sel.m.fs, fs => { const f = pose(p, sel.m), w = { ...sel.m, fs }, n = fitText(w, f.W, m.box ? f.H * (fs < sel.m.fs ? 0 : 1) : 0); change({ fs, p: resized(p, w, n.W, n.H) }); sz.replaceWith(sz = size()); }));
+  let sz = m.k === 'text' ? size() : null;
+  pop = h('div', { id: 'pop' }, row, sz, BOXED.test(m.k) ? null : ta, h('div', { className: 'in' },
     btn('Delete', () => { const k = sel; sel = null; pop.remove(); pop = null; k.ring.remove(); S.removeItem(p.n, k.m); commit([{ page: p.n, before: k.start, after: null }]); }),
+    m.k === 'text' ? btn('Edit text', () => { const k = sel.m; closePop(); startType(p, S.items(p.n).find(i => i.id === k.id), S.items(p.n).find(i => i.id === k.id)); }) : m.k === 'sign' ? btn('Sign…', () => { const k = sel.m; closePop(); certified(p.n, k); }) : null,
     m.s ? btn('Copy text', () => copyText(m.s)) : null, btn('Done', () => closePop())));
-  p.el.append(pop); placePop(); if (fresh) ta.focus({ preventScroll: false });
+  pop.addEventListener('click', e => e.stopPropagation()); // its buttons redraw themselves
+  p.el.append(pop); placePop(); if (fresh && !BOXED.test(m.k)) ta.focus({ preventScroll: false });
 }
 function placePop() {
   if (!pop || !sel) return; outline();
@@ -734,7 +838,7 @@ function placePop() {
 function closePop() {
   if (!sel) return; sel.flush?.(); const k = sel; sel = null; drag = null; pop?.remove(); pop = null; k.ring?.remove();
   if (k.m.k === 'note' && !k.m.note.trim()) { S.removeItem(k.p.n, k.m); if (k.start) commit([{ page: k.p.n, before: k.start, after: null }]); return; }
-  if (!k.start || k.start.c !== k.m.c || (k.start.note || '') !== (k.m.note || '')) commit([{ page: k.p.n, before: k.start, after: k.m }]);
+  if (!k.start || k.start.c !== k.m.c || (k.start.note || '') !== (k.m.note || '') || k.start.fs !== k.m.fs) commit([{ page: k.p.n, before: k.start, after: k.m }]);
 }
 async function copyText(t) { try { await navigator.clipboard.writeText(t); toast('Copied', 1500); } catch { toast('Copying is blocked in this browser.'); } }
 
@@ -815,22 +919,30 @@ function closeFind() { $('findBar').hidden = true; $('query').value = ''; findRu
 $('find').onclick = () => $('findBar').hidden ? openFind() : closeFind();
 
 // ---------- contents and markups panel
-const KIND = { hl: 'Highlight', ink: 'Sketch', line: 'Line', note: 'Note' };
+let headings = null; // found by the app when the PDF has no contents of its own
+const KIND = { text: 'Text', sign: 'Signature', redact: 'Redaction', hl: 'Highlight', ink: 'Sketch', line: 'Line', note: 'Note' };
 async function drawPanel() {
   press($('tabToc'), pref.tab === 'toc'); press($('tabMarks'), pref.tab !== 'toc');
   if ($('panel').hidden || !pdf) return; const body = $('panelBody'), doc = pdf, narrow = () => innerWidth <= 900 && ($('panel').hidden = true);
   if (pref.tab === 'toc') {
     const o = await doc.getOutline().catch(() => null); if (doc !== pdf || pref.tab !== 'toc') return;
     const walk = (l, d) => l.flatMap(i => { const b = h('button', { className: 'toc', textContent: i.title, onclick() { i.dest && toDest(i.dest); narrow(); } }); b.style.paddingLeft = 8 + d * 16 + 'px'; return [b, ...walk(i.items || [], d + 1)]; });
-    body.replaceChildren(...(o?.length ? walk(o, 0) : [h('p', { textContent: 'This PDF has no table of contents.' })])); return;
+    if (o?.length) { body.replaceChildren(...walk(o, 0)); return; }
+    if (!headings) {
+      const say = h('p', { textContent: 'Building a table of contents…' }); body.replaceChildren(say);
+      headings = findHeadings(doc, f => { say.textContent = `Building a table of contents… ${Math.round(f * 100)}%`; }, () => doc === pdf).catch(e => { console.error(e); return { list: [] }; });
+    }
+    const got = await headings; if (!got || doc !== pdf || pref.tab !== 'toc') return;
+    if (!got.list.length) { body.replaceChildren(h('p', { textContent: got.scan ? 'This PDF is a scan with no text inside, so a table of contents cannot be built.' : 'No headings were found in this PDF.' })); return; }
+    body.replaceChildren(h('p', { className: 'small', textContent: 'Built from the headings in this PDF.' }), ...got.list.map(x => { const b = h('button', { className: 'toc', onclick() { const p = pages[x.n - 1]; goto(x.n, clamp((p.vp.rotation === 0 ? toView(p, x.x, x.top)[1] : 0) / p.h, 0, 1)); narrow(); } }, h('span', { textContent: x.title }), h('small', { textContent: x.n })); b.style.paddingLeft = 8 + x.level * 16 + 'px'; return b; })); return;
   }
   const all = S.allItems(); let last = 0; const kids = [];
   for (const { page, item: m } of all) {
     if (page !== last) kids.push(h('h3', { textContent: 'Page ' + (last = page) }));
     const b = h('button', { className: 'item', onclick() { const p = pages[page - 1], y = bounds(p, m)[1] / p.h; goto(page, Math.max(.001, y), true); setTool('read'); narrow(); setTimeout(() => { const now = S.items(page).find(i => i.id === m.id); if (now && p.svg) select(p, now); }, 250); } },
-      h('span', {}, m.note ? h('em', { textContent: m.note }) : null, m.s || (m.note ? '' : m.hl ? 'Highlight' : m.a ? 'Arrow' : m.k === 'shape' ? { rect: 'Rectangle', ellipse: 'Ellipse', poly: m.p.length === 6 ? 'Triangle' : 'Polygon' }[m.sh] || 'Cloud' : KIND[m.k]))); b.style.setProperty('--c', m.c); kids.push(b);
+      h('span', {}, m.note ? h('em', { textContent: m.note }) : null, m.tx || m.s || (m.note ? '' : m.hl ? 'Highlight' : m.a ? 'Arrow' : m.k === 'shape' ? { rect: 'Rectangle', ellipse: 'Ellipse', poly: m.p.length === 6 ? 'Triangle' : 'Polygon' }[m.sh] || 'Cloud' : KIND[m.k]))); b.style.setProperty('--c', m.c); kids.push(b);
   }
-  if (kids.length) kids.unshift(h('button', { className: 'tx', textContent: 'Copy highlights and notes', onclick: () => copyText(all.filter(a => a.item.s || a.item.note).map(({ page, item: m }) => `Page ${page}${m.s ? `: “${m.s}”` : ''}${m.note ? `\n  Note: ${m.note}` : ''}`).join('\n\n') || 'No highlights or notes yet') }));
+  if (kids.length) kids.unshift(h('button', { className: 'tx', textContent: 'Copy highlights, notes and text', onclick: () => copyText(all.filter(a => a.item.s || a.item.note || a.item.tx).map(({ page, item: m }) => `Page ${page}${m.s || m.tx ? `: “${m.s || m.tx}”` : ''}${m.note ? `\n  Note: ${m.note}` : ''}`).join('\n\n') || 'No highlights or notes yet') }));
   body.replaceChildren(...(kids.length ? kids : [h('p', { textContent: 'Your highlights, notes, lines and sketches will be listed here.' })]));
 }
 $('list').onclick = () => { $('panel').hidden = !$('panel').hidden; drawPanel(); }; $('panelX').onclick = () => { $('panel').hidden = true; };
@@ -844,39 +956,149 @@ $('full').onclick = () => native ? native.fullScreen() : (document.fullscreenEle
 async function saveFile(blob, filename) { // false: the person changed their mind
   const dl = inClaude ? await window.claude.use('downloads') : null;
   if (dl) return void await dl.save({ filename, data: blob });
-  if (native) { // hand the file to Android in pieces, then it asks where to keep it
-    native.fileStart(); const step = 3 * 256 * 1024;
-    for (let a = 0; a < blob.size; a += step) { const u = new Uint8Array(await blob.slice(a, a + step).arrayBuffer()); let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); native.filePart(btoa(t)); }
-    return await callNative('fileSave', filename, blob.type) === 'saved';
-  }
+  if (native) { await sendNative(blob); return await callNative('fileSave', filename, blob.type) === 'saved'; } // Android asks where to keep it
   const a = h('a', { href: URL.createObjectURL(blob), download: filename }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
 }
+async function sendNative(blob) { // in pieces, so a large file does not have to fit in one message
+    native.fileStart(); const step = 3 * 256 * 1024;
+    for (let a = 0; a < blob.size; a += step) { const u = new Uint8Array(await blob.slice(a, a + step).arrayBuffer()); let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); native.filePart(btoa(t)); }
+}
+// ---------- finished copies: save, print, extract, sign
 let saving = false;
-$('save').onclick = async () => {
-  if (saving) return; saving = true; closePop(); const b = book; toast('Preparing your marked-up copy…', 0);
-  try {
-    const blob = await markedCopy(await S.getFile(b.id), S.allItems()), filename = b.title.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 100) + ' (marked up).pdf';
-    if (await saveFile(blob, filename) === false) return hush();
-    toast('Saved a copy with your markups.');
-  } catch (e) {
+const cleanName = t => t.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 100);
+const turns = () => new Map(pages.map(p => [p.n, S.turned(p.n)]).filter(x => x[1]));
+const finished = async (opts = {}) => markedCopy(await S.getFile(book.id), opts.marks || S.allItems(), { rotations: turns(), open: b => load(b, book.title), progress: (i, n) => toast(n > 1 ? `Redacting page ${i} of ${n}…` : 'Redacting…', 0), ...opts });
+async function busyWith(text, fn) { // one at a time, with errors in plain words
+  if (saving || !book) return; saving = true; endType(); closePop(); hideMenu(); toast(text, 0);
+  try { await fn(); } catch (e) {
     const m = { declined: '', host_unavailable: 'This app cannot save files. Open the reader in Chrome to save a copy.', rate_limited: 'A save is already waiting for your answer.', too_large: 'This PDF is too large to save from here.' };
     e?.code ? (m[e.code] === '' ? hush() : toast(m[e.code] || 'The copy could not be saved here. Try again in Chrome.', 7000)) : (console.error(e), toast(e.message, 8000));
   } finally { saving = false; }
+}
+const cutNote = n => n ? ` ${n === 1 ? 'The redacted area was' : `${n} redacted areas were`} cut out of it. The PDF in your library still has the original.` : '';
+$('save').onclick = async () => {
+  endType(); const place = S.allItems().filter(x => x.item.k === 'sign');
+  if (place.length) { const a = await ask({ title: 'Sign this copy?', text: 'A certified digital signature proves who signed and shows if the PDF is changed later. Without it, only the look of the signature is saved.', acts: [['', 'Cancel'], ['no', 'Save unsigned'], ['yes', 'Sign']] }); if (!a) return; if (a === 'yes') return certified(place.at(-1).page, place.at(-1).item); }
+  busyWith('Preparing your marked-up copy…', async () => {
+    const b = book, { blob, redacted } = await finished(); if (await saveFile(blob, cleanName(b.title) + (redacted ? ' (redacted).pdf' : ' (marked up).pdf')) === false) return hush();
+    toast('Saved a copy with your markups.' + cutNote(redacted), redacted ? 9000 : 4500);
+  });
 };
+
+function pickPages(t, max) { // "1-3, 7" -> [1, 2, 3, 7], or null
+  const out = new Set(); for (const part of t.split(/[,;]+/).map(x => x.trim()).filter(Boolean)) { const m = part.match(/^(\d+)(?:\s*[-–]\s*(\d+))?$/); if (!m) return null; const a = +m[1], b = +(m[2] || m[1]); if (a < 1 || b > max || a > b) return null; for (let i = a; i <= b; i++) out.add(i); }
+  return out.size ? [...out].sort((a, b) => a - b) : null;
+}
+async function askPages(title, text, value, ok) {
+  for (let again = ''; ;) { const t = await ask({ title, text: again || text, value, ok }); if (t == null) return null; const l = pickPages(t, pages.length); if (l) return l; value = t; again = `Use page numbers from 1 to ${pages.length}, such as 1-3, 7.`; }
+}
+async function extract() {
+  hideMenu(); const list = await askPages('Extract pages', `Which pages? For example 1-3, 7. This PDF has ${pages.length}.`, String(current().n), 'Next'); if (!list) return;
+  const to = await ask({ title: list.length === 1 ? `Extract page ${list[0]}` : `Extract ${list.length} pages`, text: 'In your library, the markups stay editable. In a saved file, they are part of the new PDF. Redacted areas are cut out in both.', acts: [['', 'Cancel'], ['file', 'Save as file'], ['lib', 'Add to library']] }); if (!to) return;
+  const span = pageRuns(list), name = `${cleanName(book.title)} (${list.length === 1 ? 'page' : 'pages'} ${span})`;
+  busyWith('Extracting…', async () => {
+    const { blob, left, redacted } = await finished({ only: list, loose: to === 'lib' });
+    if (to === 'file') { if (await saveFile(blob, name + '.pdf') === false) return hush(); return toast('Saved the extracted pages.' + cutNote(redacted), redacted ? 9000 : 4500); }
+    await add([new File([blob], name + '.pdf')], { stay: true, title: name, marks: left });
+  });
+}
+const pageRuns = l => { const r = []; for (const n of l) { const k = r.at(-1); k && k[1] === n - 1 ? k[1] = n : r.push([n, n]); } return r.map(([a, b]) => a === b ? a : `${a}-${b}`).join(', '); };
+
+async function print() {
+  hideMenu(); endType(); let list = pages.map(p => p.n);
+  if (!native?.filePrint && pages.length > 1) { list = await askPages('Print', 'Which pages?', `1-${pages.length}`, 'Print'); if (!list) return; }
+  busyWith('Preparing to print…', async () => {
+    const { blob } = await finished(list.length < pages.length ? { only: list } : {});
+    if (native?.filePrint) { await sendNative(blob); await callNative('filePrint', cleanName(book.title)); return hush(); }
+    const d = await load(blob, book.title), sheet = h('div', { id: 'sheets' });
+    try {
+      for (let i = 1; i <= d.numPages; i++) {
+        toast(`Preparing page ${i} of ${d.numPages}…`, 0); const pg = await d.getPage(i), v1 = pg.getViewport({ scale: 1 }), k = Math.min(300 / 72, Math.sqrt((d.numPages > 60 ? 4e6 : 9e6) / (v1.width * v1.height))), v = pg.getViewport({ scale: k });
+        const cv = h('canvas', { width: Math.round(v.width), height: Math.round(v.height) }); await pg.render({ canvas: cv, viewport: v, intent: 'print' }).promise;
+        const pic = await new Promise(r => cv.toBlob(r, 'image/jpeg', .93)); cv.width = 0; const img = h('img', { src: URL.createObjectURL(pic), alt: '' }); await img.decode().catch(() => {});
+        sheet.append(h('div', { className: v1.width > v1.height ? 'sheet wide' : 'sheet' }, img)); pg.cleanup();
+      }
+      sheet.className = sheet.firstChild.className === 'sheet' ? '' : 'first-wide'; document.body.append(sheet); hush(); const t = document.title; document.title = cleanName(book.title);
+      const over = () => { document.title = t; sheet.querySelectorAll('img').forEach(i => URL.revokeObjectURL(i.src)); sheet.remove(); }; addEventListener('afterprint', () => setTimeout(over, 500), { once: true }); window.print();
+    } finally { d.loadingTask.destroy(); }
+  });
+}
+
+// ---------- certificate and signing
+function form(title, text, fields, ok, extra) { // a small form in the dialog -> its values, or null
+  const d = $('ask'); return new Promise(res => {
+    let out = null; const ins = fields.map(f => h('input', { type: 'text', value: '', autocomplete: 'off', ...f.in, attrs: { 'aria-label': f.label } }));
+    const row = (f, i) => f.in?.type === 'checkbox' ? h('label', { className: 'check' }, ins[i], f.label) : h('label', { className: 'field' }, h('span', { textContent: f.label }), ins[i]);
+    d.replaceChildren(h('form', { onsubmit(e) { e.preventDefault(); out = Object.fromEntries(fields.map((f, i) => [f.name, f.in?.type === 'checkbox' ? ins[i].checked : ins[i].value])); d.close(); } }, h('h2', { textContent: title }), text ? h('p', { textContent: text }) : null, ...fields.map(row),
+      h('div', { className: 'acts' }, ...(extra || []).map(([v, t]) => h('button', { className: 'btn', type: 'button', textContent: t, onclick() { out = v; d.close(); } })), h('button', { className: 'btn', type: 'button', textContent: 'Cancel', onclick: () => d.close() }), h('button', { className: 'btn strong', textContent: ok }))));
+    d.onclose = () => res(out); d.showModal(); ins.find(i => !i.value)?.focus();
+  });
+}
+const b64of = async f => { const u = new Uint8Array(await f.arrayBuffer()); let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(t); };
+const day = t => new Date(t).toLocaleDateString(undefined, { dateStyle: 'medium' });
+const pickFile = accept => new Promise(res => { const i = h('input', { type: 'file', accept }); i.onchange = () => res(i.files[0] || null); i.oncancel = () => res(null); i.click(); });
+async function certificate() { // add, make, or look after the certificate -> true if there is one afterwards
+  endType(); const c = Cert.kept();
+  if (c) {
+    const a = await ask({ title: c.name, text: `${c.own ? 'Made by you, so others see it as not verified until they choose to trust it.' : `Issued by ${c.issuer}.`} Valid until ${day(c.until)}. It is kept on this device only and is not in your backups or Google Drive.`, acts: [['', 'Close'], ['drop', 'Remove'], ['copy', 'Save certificate file']] });
+    if (a === 'copy') { try { if (await saveFile(new Blob([Uint8Array.from(atob(c.b64), x => x.charCodeAt(0))], { type: 'application/x-pkcs12' }), `${cleanName(c.name)} certificate.p12`) !== false) toast('Saved. Add this file on your other device, with the same password.', 7000); } catch { toast('The certificate could not be saved.'); } }
+    if (a === 'drop' && await ask({ title: 'Remove this certificate?', text: 'You will need its file and password to add it again. PDFs you already signed do not change.', ok: 'Remove' })) { Cert.forget(); toast('Certificate removed.'); return false; }
+    return true;
+  }
+  let how = await ask({ title: 'Add your certificate', text: 'Make your own on this device, for free. It proves the PDF was not changed after you signed, but other people see your name as not verified until they choose to trust you. If you already have a .pfx or .p12 file, or made a certificate on your other device, add that file instead.', acts: [['', 'Cancel'], ['file', 'Add a file'], ['make', 'Make my own']] }); if (!how) return false;
+  try {
+    if (how === 'file') {
+      const f = await pickFile('.p12,.pfx,.cer,.crt,.pem,application/x-pkcs12'); if (!f) return false; const b64 = await b64of(f);
+      if (/\.(cer|crt|der|pem|p7b)$/i.test(f.name)) { // the public half only
+        const next = await ask({ title: 'This file cannot sign on its own', text: `“${f.name}” holds only the public part of a certificate. Signing also needs its private key, which comes in a .pfx or .p12 file. If the certificate is installed on your Windows laptop, you may be able to export it from there with its private key. Otherwise, ask whoever issued it.`, acts: [['', 'Close'], ['make', 'Make my own instead']] }); if (!next) return false; how = 'make';
+      } else
+        for (let why = 'The app asks for the password each time you sign and never stores it.'; ;) { const v = await form('Certificate password', why, [{ name: 'pw', label: 'Password', in: { type: 'password' } }], 'Add'); if (!v) return false; try { const got = await Cert.keep(b64, v.pw); toast(`Added the certificate of ${got.name}.`); return true; } catch (e) { if (!/password/.test(e.message)) throw e; why = e.message; } }
+    }
+    for (let why = 'Your name appears on everything you sign. If you forget the password, the certificate cannot be used again.', v = {}; ;) {
+      v = await form('Make your certificate', why, [{ name: 'name', label: 'Full name', in: { value: v.name || '' } }, { name: 'org', label: 'Company (optional)', in: { value: v.org || '' } }, { name: 'email', label: 'Email (optional)', in: { type: 'email', value: v.email || '' } }, { name: 'pw', label: 'Password, 8 characters or more', in: { type: 'password' } }, { name: 'pw2', label: 'Password again', in: { type: 'password' } }], 'Make'); if (!v) return false;
+      if (!v.name.trim()) { why = 'Enter your name.'; continue; } if (v.pw.length < 8) { why = 'Use a password of 8 characters or more.'; continue; } if (v.pw !== v.pw2) { why = 'The two passwords are not the same.'; continue; }
+      toast('Making your certificate…', 0); await Cert.keep(await Cert.create({ name: v.name.trim(), org: v.org.trim(), email: v.email.trim() }, v.pw), v.pw); toast('Your certificate is ready. To sign on another device too, save its file from Signing certificate in the page menu.', 9000); return true;
+    }
+  } catch (e) { console.error(e); toast(e.message, 8000); return false; }
+}
+async function certified(page, m) {
+  if (!Cert.kept() && !await certificate()) return; const c = Cert.kept(), src = await S.getFile(book.id).catch(() => null), old = src && await Cert.signedBefore(src), others = S.allItems().filter(x => x.item.id !== m.id), plain = !others.length && !turns().size; let id, v = {};
+  for (let why = `Signing as ${c.name}. The signed PDF is a new file.` + (old && !plain ? ' This PDF already has a digital signature. Adding your markups will make that earlier signature invalid.' : ''); ;) {
+    v = await form('Sign with your certificate', why, [{ name: 'pw', label: 'Certificate password', in: { type: 'password' } }, { name: 'reason', label: 'Reason (optional)', in: { value: v.reason || '' } }, ...(old && plain ? [] : [{ name: 'final', label: 'Certify: allow no changes except more signatures', in: { type: 'checkbox', checked: v.final ?? true } }])], 'Sign'); if (!v) return;
+    toast('Checking the certificate…', 0); try { id = await Cert.unlock(c.b64, v.pw); hush(); break; } catch (e) { hush(); why = e.message; }
+  }
+  if (id.until < Date.now() || id.from > Date.now()) return toast(id.from > Date.now() ? `This certificate is not valid until ${day(id.from)}.` : `This certificate ran out on ${day(id.until)}, so it can no longer sign.`, 8000);
+  busyWith('Signing…', async () => {
+    const b = book, base = plain ? { blob: src, redacted: 0 } : await finished({ marks: others }); toast('Signing…', 0);
+    const blob = await Cert.signPdf(base.blob, id, { page, m, reason: v.reason.trim(), final: !!v.final });
+    if (await saveFile(blob, cleanName(b.title) + ' (signed).pdf') === false) return hush(); toast(`Signed and saved as ${id.name}.` + cutNote(base.redacted), 8000);
+  });
+}
+
+// ---------- page menu
+const hideMenu = () => { $('menu').hidden = true; press($('more'), false); };
+$('more').onclick = () => {
+  if (!$('menu').hidden) return hideMenu(); endType(); closePop(); const n = current().n, all = pages.map(p => p.n);
+  const it = (t, fn) => h('button', { className: 'mi', textContent: t, onclick() { hideMenu(); fn(); } });
+  $('menu').replaceChildren(it('Print…', print), it('Extract pages…', extract), h('hr'), it(`Turn page ${n} right`, () => rotate([n], 90)), it(`Turn page ${n} left`, () => rotate([n], -90)), it('Turn all pages right', () => rotate(all, 90)), it('Turn all pages left', () => rotate(all, -90)), h('hr'), it('Signing certificate…', () => certificate()));
+  $('menu').hidden = false; press($('more'), true); $('menu').firstChild.focus();
+};
+addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu, #more')) hideMenu(); });
 
 // ---------- keyboard
 addEventListener('keydown', e => {
-  if (!book || $('ask').open) return; const k = e.key.toLowerCase(), typing = /INPUT|TEXTAREA/.test(e.target.tagName);
+  if (!book || $('ask').open) return; const k = e.key.toLowerCase(), busy = /INPUT|TEXTAREA/.test(e.target.tagName);
   if ((e.ctrlKey || e.metaKey) && k === 'f') { e.preventDefault(); return openFind(); }
+  if ((e.ctrlKey || e.metaKey) && k === 'p') { e.preventDefault(); return print(); }
   if (k === 'enter' && corners) return finishPoly();
-  if (k === ' ' && !typing && !/BUTTON/.test(e.target.tagName)) { e.preventDefault(); spaceDown = true; view.classList.add('pan'); return; }
-  if (k === 'escape') { if (corners) finishPoly(true); else if (sel) closePop(); else if (!$('findBar').hidden) closeFind(); else setTool('read'); return; }
-  if (typing) return;
+  if (k === ' ' && !busy && !/BUTTON/.test(e.target.tagName)) { e.preventDefault(); spaceDown = true; view.classList.add('pan'); return; }
+  if (k === 'escape') { if (typing) endType(); else if (!$('menu').hidden) hideMenu(); else if (corners) finishPoly(true); else if (sel) closePop(); else if (!$('findBar').hidden) closeFind(); else setTool('read'); return; }
+  if (busy) return;
   if (e.ctrlKey || e.metaKey) {
     const f = { z: e.shiftKey ? redo : undo, y: redo, '=': () => setScale(scale * 1.2), '+': () => setScale(scale * 1.2), '-': () => setScale(scale / 1.2), 0: () => setScale(fit()) }[k]; if (f) { e.preventDefault(); f(); } return;
   }
   if (k === 'delete' && sel) return [...pop.querySelectorAll('.tx')].find(b => b.textContent === 'Delete').click();
-  const t = { v: 'read', m: 'pan', h: 'hl', p: 'pen', l: 'line', s: 'shape', n: 'note', e: 'erase' }[k]; if (t && !e.altKey) return setTool(t);
+  const t = { v: 'read', m: 'pan', h: 'hl', p: 'pen', l: 'line', s: 'shape', n: 'note', e: 'erase', t: 'type', b: 'tbox', g: 'sign', r: 'redact' }[k]; if (t && !e.altKey) return setTool(t);
   if (k === 'arrowright') goto(current().n + 1); if (k === 'arrowleft') goto(current().n - 1);
 });
 
@@ -886,7 +1108,7 @@ addEventListener('keyup', e => { if (e.key === ' ') { spaceDown = false; view.cl
 let panelT;
 S.listen({
   books() { if (!book) drawLibrary(); else if (S.books.get(book.id)?.del) leave(); else $('title').textContent = book.title; },
-  marks(n) { const p = pages[n - 1]; if (p && sel?.p === p) { const m = S.items(n).find(i => i.id === sel.m.id); if (m) sel.m = m; } drawMarks(p); clearTimeout(panelT); panelT = setTimeout(drawPanel, 200); },
+  marks(n) { const p = pages[n - 1]; if (p?.el && turn(p)) { const c = scale; scale = fit() * pref.zoom; if (Math.abs(scale - c) > .001) { applyScale(); laterPaint(); } } if (p && sel?.p === p) { const m = S.items(n).find(i => i.id === sel.m.id); if (m) sel.m = m; } drawMarks(p); clearTimeout(panelT); panelT = setTimeout(drawPanel, 200); },
   status: drawSync,
 });
 setLight(pref.light);
@@ -901,7 +1123,7 @@ $('version').textContent = 'Version ' + self.APP_VERSION;
 // PDFs opened from Windows arrive here; from Android through openIncoming.
 window.launchQueue?.setConsumer(async p => { if (p.files?.length) add(await Promise.all(p.files.map(f => f.getFile()))); });
 window.openIncoming = async (path, name) => { try { const r = await fetch(path); if (!r.ok) throw 0; await add([new File([await r.blob()], name)]); } catch { toast('That PDF could not be read.'); } };
-window.goBack = () => { if ($('ask').open) $('ask').close(); else if (sel) closePop(); else if (book) $('back').click(); else return false; return true; };
+window.goBack = () => { if ($('ask').open) $('ask').close(); else if (typing) endType(); else if (!$('menu').hidden) hideMenu(); else if (sel) closePop(); else if (book) $('back').click(); else return false; return true; };
 native?.ready();
 if (!inClaude && !native && 'serviceWorker' in navigator) {
   const reg = await navigator.serviceWorker.register('sw.js').catch(() => null);

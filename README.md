@@ -1,7 +1,8 @@
 # PDF Reader
 
 Read PDFs on an Android tablet or a Windows laptop and mark them up: highlight,
-sketch, draw lines, shapes and revision clouds, and pin notes. Works offline and
+sketch, draw lines, shapes and revision clouds, type text, and pin notes. Turn,
+extract and print pages, redact, and sign with a certificate. Works offline and
 syncs through your own Google Drive.
 
 **Your PDFs are never stored here.** This repository holds only the app's code.
@@ -48,6 +49,20 @@ for the new release. Windows only notices when the number in `web/version.js` ha
 An Android update installs over the old app only if it is signed with the same key.
 The key is kept outside this repository. Never upload it here.
 
+## Good to know
+
+- **Redact:** drag over what must go. The app shows it shaded and keeps it in your
+  library. Copies you save, print or extract have it cut out for good. The whole
+  redacted page becomes a picture, so its text can no longer be searched or copied.
+  Send the saved copy, never the original.
+- **Digital signature:** place it with the signature tool, then choose **Sign**. The
+  app can make a certificate for you, or use a `.pfx` or `.p12` file. The certificate
+  stays on that device, locked by its password, and is not in backups or Google Drive.
+  To sign on a second device, save the certificate file from the page menu and add it there.
+  Never upload that file here.
+- **Contents:** if a PDF has no table of contents, the app builds one from its headings.
+- **Print, turn and extract pages:** in the menu with three dots.
+
 ## Work on it
 
 | Folder | What is in it |
@@ -60,4 +75,4 @@ The key is kept outside this repository. Never upload it here.
 `tools/no-personal-files.sh` runs before the website is published and stops it if a PDF, backup or signing key was added.
 GitHub shows a file as soon as it is uploaded, so please never upload a PDF by hand.
 
-Built with [PDF.js](https://github.com/mozilla/pdf.js) and [pdf-lib](https://github.com/Hopding/pdf-lib). Licences are in `web/lib/licenses.txt` and `web/fonts/LICENSE.txt`.
+Built with [PDF.js](https://github.com/mozilla/pdf.js), [pdf-lib](https://github.com/Hopding/pdf-lib) and [Forge](https://github.com/digitalbazaar/forge). Licences are in `web/lib/licenses.txt` and `web/fonts/LICENSE.txt`.
