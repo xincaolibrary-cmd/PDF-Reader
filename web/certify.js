@@ -3,6 +3,7 @@
 // The signature is added after the end of the PDF, so earlier ones stay valid.
 import { pdfLib, read, signOps, textPicture, f, boxOf } from './export.js';
 import { widthOf } from './text.js';
+import { box } from './box.js';
 
 let lib;
 const getForge = () => lib ||= new Promise((res, rej) => {
@@ -15,8 +16,8 @@ const utf8 = t => { try { return new TextDecoder('utf-8', { fatal: true }).decod
 const cn = a => { const v = (a.getField('CN') || a.getField('O') || a.attributes[0])?.value || 'Unknown'; return /[^\x00-\xff]/.test(v) ? v : utf8(v); };
 
 // ---------- the certificate file, kept on this device only, still locked by its password
-export const kept = () => { try { return JSON.parse(localStorage.getItem('certificate') || 'null'); } catch { return null; } };
-export const forget = () => localStorage.removeItem('certificate');
+export const kept = () => { try { return JSON.parse(box.get('certificate') || 'null'); } catch { return null; } };
+export const forget = () => box.del('certificate');
 export async function unlock(b64, password) {
   const forge = await getForge(); let p12;
   try { p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(atob(b64)), false, password); }
@@ -27,7 +28,7 @@ export async function unlock(b64, password) {
   return { key, cert, chain: [cert, ...certs.filter(c => c !== cert)], name: cn(cert.subject), issuer: cn(cert.issuer), until: +cert.validity.notAfter, from: +cert.validity.notBefore, own: cert.isIssuer(cert) };
 }
 export async function keep(b64, password) {
-  const c = await unlock(b64, password), info = { b64, name: c.name, issuer: c.issuer, until: c.until, own: c.own }; localStorage.setItem('certificate', JSON.stringify(info)); return info;
+  const c = await unlock(b64, password), info = { b64, name: c.name, issuer: c.issuer, until: c.until, own: c.own }; box.set('certificate', JSON.stringify(info)); return info;
 }
 export async function create({ name, email, org }, password) { // a certificate the person makes for themselves
   const forge = await getForge(), k = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);

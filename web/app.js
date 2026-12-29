@@ -1,3 +1,4 @@
+import { box as local } from './box.js';
 import * as S from './store.js';
 import { markedCopy, samplePdf } from './export.js';
 import { googleDrive, callNative } from './providers.js';
@@ -39,8 +40,8 @@ document.querySelectorAll('[data-i]').forEach(e => { e.append(icon(e.dataset.i))
 const pref = { zoom: 1, light: 'day', finger: true, penSeen: false, arrow: false, tab: 'marks', shape: { c: '#d92121', w: 2, kind: 'rect', fill: false },
   type: { c: '#1c1c1c', fs: 12 }, tbox: { c: '#1c1c1c', fs: 12, fill: false }, redact: {}, sign: { c: '#1f3fd6' }, sigw: 170,
   hl: { c: '#ffd91a' }, pen: { c: '#1f3fd6', w: 2 }, line: { c: '#d92121', w: 2 }, note: { c: '#ffd91a' } };
-try { Object.assign(pref, JSON.parse(localStorage.getItem('prefs') || '{}')); } catch {}
-const keep = () => { try { localStorage.setItem('prefs', JSON.stringify(pref)); } catch {} };
+try { Object.assign(pref, JSON.parse(local.get('prefs') || '{}')); } catch {}
+const keep = () => { try { local.set('prefs', JSON.stringify(pref)); } catch {} };
 const SOFT = [['#ffd91a', 'Yellow'], ['#5fd068', 'Green'], ['#4aa8ff', 'Blue'], ['#ff6fae', 'Pink'], ['#ff9a3d', 'Orange']];
 const INKS = [['#1c1c1c', 'Black'], ['#1f3fd6', 'Blue'], ['#d92121', 'Red'], ['#16803c', 'Green'], ['#8a2be2', 'Purple']];
 const SHAPES = [['rect', 'Rectangle'], ['ellipse', 'Ellipse'], ['tri', 'Triangle'], ['poly', 'Polygon'], ['cloud', 'Cloud'], ['pcloud', 'Cloud with your own corners']];
@@ -131,7 +132,7 @@ $('sample').onclick = async () => { try { add([new File([await samplePdf()], 'Pr
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); const f = [...e.dataTransfer.files].filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf'); if (f.length) add(f); });
 // ---------- sync and backup controls
-let usesDrive = false; try { usesDrive = localStorage.getItem('drive') === 'google'; } catch {}
+let usesDrive = false; try { usesDrive = local.get('drive') === 'google'; } catch {}
 function drawSync(x) {
   $('sync').textContent = !inClaude && !googleDrive.ready() ? 'Saved on this device only. Google Drive has not been set up in this copy of the app.' : x.text;
   $('claudeSync').hidden = !inClaude; if (inClaude) return;
@@ -142,13 +143,13 @@ function drawSync(x) {
 async function signIn() { // must run straight from a tap, or the browser blocks Google's window
   const first = !usesDrive;
   try { await googleDrive.signIn(); } catch { if (first) toast('Google Drive was not connected.'); return; }
-  usesDrive = true; localStorage.setItem('drive', 'google'); first ? S.useDrive(googleDrive, true) : S.syncNow(); drawSync(S.status);
+  usesDrive = true; local.set('drive', 'google'); first ? S.useDrive(googleDrive, true) : S.syncNow(); drawSync(S.status);
 }
 const renew = () => { if (usesDrive && S.status.mode === 'signin' && navigator.onLine) signIn(); }; // Google's browser passes last an hour
 $('driveOn').onclick = signIn; $('driveNow').onclick = () => S.syncNow();
 $('driveOff').onclick = async () => {
   if (!await ask({ title: 'Disconnect Google Drive?', text: 'Your PDFs and markups stay on this device and in your Drive. Changes will no longer be copied between them.', ok: 'Disconnect' })) return;
-  usesDrive = false; localStorage.removeItem('drive'); googleDrive.signOut(); S.useDrive(null); drawSync(S.status);
+  usesDrive = false; local.del('drive'); googleDrive.signOut(); S.useDrive(null); drawSync(S.status);
 };
 $('backup').onclick = async () => {
   toast('Preparing your backup…', 0);
@@ -200,7 +201,7 @@ async function open(id) {
     pages.forEach(p => io.observe(p.el));
     scale = fit() * pref.zoom; applyScale(); setTool('read'); undoButtons();
     goto(start.n, start.f); hush(); drawPanel();
-    try { sessionStorage.setItem('open', id); } catch {}
+    try { sessionStorage.setItem('pdf-reader:open', id); } catch {}
     if (location.hash !== '#reading') location.hash = 'reading';
     view.focus({ preventScroll: true });
     S.setPos(id, start);
@@ -215,7 +216,7 @@ async function shut() {
 async function leave() {
   opening++; await shut();
   $('reader').hidden = true; $('library').hidden = false; $('panel').hidden = true;
-  try { sessionStorage.removeItem('open'); } catch {}
+  try { sessionStorage.removeItem('pdf-reader:open'); } catch {}
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   drawLibrary();
 }
@@ -1114,7 +1115,7 @@ S.listen({
 setLight(pref.light);
 await S.init().catch(console.error); drawSync(S.status);
 drawLibrary();
-let was; try { was = sessionStorage.getItem('open'); } catch {}
+let was; try { was = sessionStorage.getItem('pdf-reader:open'); } catch {}
 if (was && location.hash === '#reading' && S.books.get(was) && !S.books.get(was).del) open(was);
 if (inClaude) S.connect(); else S.useDrive(usesDrive && googleDrive.ready() ? googleDrive : null);
 $('version').textContent = 'Version ' + self.APP_VERSION;

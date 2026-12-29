@@ -1,8 +1,9 @@
 // Signatures: drawn by hand or taken from a picture. They are kept on this
 // device only; a signature placed on a page travels with that PDF's markups.
+import { box } from './box.js';
 const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(Boolean)); return e; };
-export const saved = () => { try { return JSON.parse(localStorage.getItem('signatures') || '[]'); } catch { return []; } };
-export const store = list => localStorage.setItem('signatures', JSON.stringify(list));
+export const saved = () => { try { return JSON.parse(box.get('signatures') || '[]'); } catch { return []; } };
+export const store = list => box.set('signatures', JSON.stringify(list));
 
 // strokes -> an SVG path in a w by h box
 export const signPath = v => v.map(l => {

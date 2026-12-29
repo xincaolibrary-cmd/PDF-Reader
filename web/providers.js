@@ -2,10 +2,11 @@
 // narrowest permission there is (drive.file): it can only see files it made itself.
 import { googleClientId } from './config.js';
 import { Conflict, SignIn } from './drive.js';
+import { box } from './box.js';
 
 const native = window.Native; // the Android app's bridge, see MainActivity.java
-const get = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
-const set = (k, v) => v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v));
+const get = k => { try { return JSON.parse(box.get(k)); } catch { return null; } };
+const set = (k, v) => v == null ? box.del(k) : box.set(k, JSON.stringify(v));
 
 // The Android side answers through window.nativeReply(id, error, value).
 const waiting = new Map(); let seq = 0;
