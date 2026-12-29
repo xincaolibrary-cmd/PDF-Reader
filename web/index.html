@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PDF reader</title>
+<meta name="claude:search" content="A personal PDF reader and markup app for tablets and laptops. Add PDFs to a library, read them with search, zoom and a night page, then highlight text, sketch with a pen, draw lines, shapes and revision clouds, and pin notes. Bold yellow library page with cover thumbnails and a full-screen reading desk with a tool rail. Also: PDF viewer, PDF annotator, ebook shelf.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="icons/192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#ffdf3a" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#4a4000" media="(prefers-color-scheme: dark)">
+</head>
+<body>
+
+<main id="library">
+  <header class="band">
+    <div class="row">
+      <h1>PDF reader</h1>
+      <label class="btn strong" id="addLabel"><input type="file" id="add" accept="application/pdf,.pdf" multiple>Add PDFs</label>
+    </div>
+    <section id="resume" hidden></section>
+    <section id="empty" hidden>
+      <p class="big">Add a PDF to start reading. Highlight it, sketch on it, draw lines and pin notes. Your original file is never changed.</p>
+      <button class="btn" id="sample">Open practice pages</button>
+    </section>
+  </header>
+  <section class="shelf">
+    <div class="row" id="shelfHead">
+      <h2>Library</h2>
+      <input type="search" id="filter" placeholder="Find a title" aria-label="Find a title">
+    </div>
+    <ul id="books"></ul>
+    <footer>
+      <p id="sync" role="status"></p>
+      <label class="check" id="claudeSync" hidden><input type="checkbox" id="syncOn"> Sync between my devices</label>
+      <div class="foot">
+        <button class="btn" id="driveOn" hidden>Connect Google Drive</button>
+        <button class="btn" id="driveNow" hidden>Sync now</button>
+        <button class="btn" id="driveOff" hidden>Disconnect</button>
+        <button class="btn" id="backup">Back up</button>
+        <label class="btn"><input type="file" id="restore" accept=".zip,application/zip">Restore a backup</label>
+      </div>
+      <p id="version"></p>
+    </footer>
+  </section>
+</main>
+
+<div id="reader" hidden>
+  <header id="bar">
+    <button class="ic" id="back" data-i="back" aria-label="Back to library"></button>
+    <strong id="title"></strong>
+    <label id="where"><input id="pageNo" inputmode="numeric" aria-label="Page number"><span id="pageOf"></span></label>
+    <span class="grow"></span>
+    <span id="zoom"><button class="ic" id="zoomOut" data-i="minus" aria-label="Zoom out"></button><button id="zoomFit" aria-label="Fit page to width"></button><button class="ic" id="zoomIn" data-i="plus" aria-label="Zoom in"></button></span>
+    <button class="ic" id="find" data-i="search" aria-label="Search in document"></button>
+    <button class="ic" id="list" data-i="list" aria-label="Contents and markups"></button>
+    <button class="ic" id="light" data-i="moon" aria-label="Page colour"></button>
+    <button class="ic" id="full" data-i="full" aria-label="Full screen"></button>
+    <button class="ic" id="save" data-i="save" aria-label="Save a marked-up copy"></button>
+  </header>
+  <form id="findBar" hidden>
+    <input type="search" id="query" placeholder="Search in document" aria-label="Search in document" autocomplete="off">
+    <span id="hits" role="status"></span>
+    <button type="button" class="ic" id="prev" data-i="up" aria-label="Previous match"></button>
+    <button type="submit" class="ic" id="next" data-i="down" aria-label="Next match"></button>
+    <button type="button" class="ic" id="findX" data-i="x" aria-label="Close search"></button>
+  </form>
+  <div id="desk">
+    <nav id="rail" aria-label="Markup tools">
+      <button class="ic" data-tool="read" data-i="arrow" aria-label="Read and select"></button>
+      <button class="ic" data-tool="pan" data-i="hand" aria-label="Pan"></button>
+      <button class="ic" data-tool="hl" data-i="marker" aria-label="Highlighter"></button>
+      <button class="ic" data-tool="pen" data-i="pen" aria-label="Pen"></button>
+      <button class="ic" data-tool="line" data-i="line" aria-label="Line"></button>
+      <button class="ic" data-tool="shape" data-i="shape" aria-label="Shapes and clouds"></button>
+      <button class="ic" data-tool="note" data-i="note" aria-label="Note"></button>
+      <button class="ic" data-tool="erase" data-i="eraser" aria-label="Eraser"></button>
+      <hr>
+      <button class="ic" id="undo" data-i="undo" aria-label="Undo"></button>
+      <button class="ic" id="redo" data-i="redo" aria-label="Redo"></button>
+    </nav>
+    <div id="view" tabindex="0"><div id="pages"></div></div>
+    <div id="opts" hidden></div>
+    <div id="selbar" hidden></div>
+    <aside id="panel" hidden>
+      <div class="tabs"><button id="tabToc">Contents</button><button id="tabMarks">Markups</button><button class="ic" id="panelX" data-i="x" aria-label="Close panel"></button></div>
+      <div id="panelBody"></div>
+    </aside>
+  </div>
+</div>
+
+<dialog id="ask"></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="version.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

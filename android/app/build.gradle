@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+// The version comes from web/version.js, so there is only one number to change.
+def version = (file('../../web/version.js').text =~ /APP_VERSION = '([\d.]+)'/)[0][1]
+def n = version.tokenize('.')*.toInteger()
+
+// The signing key is never kept in the repository. Android only installs an
+// update over an app signed with the same key, so keep that file safe.
+def key = System.getenv('KEYSTORE_FILE')
+
+android {
+    namespace 'app.pdfreader'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'app.pdfreader.markup'
+        minSdk 26
+        targetSdk 36
+        versionName version
+        versionCode n[0] * 10000 + n[1] * 100 + n[2]
+    }
+    signingConfigs {
+        if (key) release { storeFile file(key); storePassword System.getenv('KEYSTORE_PASSWORD'); keyAlias 'pdfreader'; keyPassword System.getenv('KEYSTORE_PASSWORD') }
+    }
+    buildTypes {
+        release { minifyEnabled true; shrinkResources true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'rules.pro'; if (key) signingConfig signingConfigs.release }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+// The app's pages are the same files the Windows version uses.
+def pages = tasks.register('copyWeb', Copy) {
+    from('../../web') { exclude 'sw.js', 'manifest.webmanifest' }
+    into layout.buildDirectory.dir('web/www')
+}
+android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('web')
+tasks.named('preBuild') { dependsOn pages }
+
+dependencies {
+    implementation 'androidx.activity:activity:1.10.1'
+    implementation 'androidx.webkit:webkit:1.14.0'
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
+}
