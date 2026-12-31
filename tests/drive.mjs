@@ -18,7 +18,8 @@ await until('and survive an older version', async () => { await both(); const t 
 // trouble
 d.fail = 500; await line(A, 660); await lib(A, 'S=>S.syncNow()'); await until('failure is reported plainly', async () => /could not be reached/.test(await status(A))); d.fail = null; await lib(A, 'S=>S.syncNow()'); await until('caught up afterwards', async () => { await lib(B, 'S=>S.syncNow()'); await wait(300); return (await marks(B)).length === 4; });
 // sign-in expiry in a new session: no surprise window, just a button
-await A.reload(); await A.waitForFunction(() => document.getElementById('version').textContent); await until('asks to sign in again', async () => /Sign in to Google Drive again/.test(await status(A)));
+// (the test tool's own page checks count as taps, which a person opening the app has not made)
+await A.addInitScript(() => Object.defineProperty(navigator, 'userActivation', { value: { isActive: false } })); await A.reload(); await A.waitForFunction(() => document.getElementById('version').textContent); await until('asks to sign in again', async () => /Sign in to Google Drive again/.test(await status(A)));
 // deleting
 await B.click('#back'); await B.waitForSelector('#library:not([hidden])'); await B.click('#books .more'); await B.click('dialog >> text=Remove'); await wait(200); await B.click('dialog .strong'); await until('PDF goes to the Drive bin', async () => !d.names().some(n => n.endsWith('.pdf')));
 if (await A.locator('#reader').isVisible()) await A.click('#back'); await A.waitForSelector('#library:not([hidden])'); // going back to the library renewed the sign-in by itself

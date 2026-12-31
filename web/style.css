@@ -183,3 +183,6 @@ dialog a{color:var(--hot)}dialog ol{margin:8px 0 0;padding-left:22px}
   .sheet.wide{page:wide;height:100vw}.first-wide .sheet{height:100vw}.first-wide .sheet.wide{height:100vh}.sheet img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}
 }
 @media(max-width:480px){#pageOf{display:none}#bar #flip .ic{width:36px}}
+
+/* the about and privacy pages */
+.words>*{max-width:42em}.words h2{margin:32px 0 8px}.words p+p,.words ul,.words ul+p{margin-top:12px}.words ul{padding-left:1.3em}.words li+li{margin-top:8px}.words a,footer a{color:inherit;text-underline-offset:3px}

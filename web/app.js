@@ -1180,6 +1180,7 @@ if (first && S.books.get(first) && !S.books.get(first).del) open(first);
 else if (was && location.hash === '#reading' && S.books.get(was) && !S.books.get(was).del) open(was);
 if (inClaude) S.connect(); else S.useDrive(usesDrive && googleDrive.ready() ? googleDrive : null);
 $('version').textContent = 'Version ' + self.APP_VERSION;
+$('privacy').parentNode.hidden = inClaude; if (native) $('privacy').onclick = e => { e.preventDefault(); const [owner, name] = repository.split('/'); native.openUrl(`https://${owner}.github.io/${name}/privacy.html`); };
 
 // ---------- being an installed app
 // PDFs opened from Windows arrive here; from Android through openIncoming.

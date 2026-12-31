@@ -21,7 +21,10 @@ on the tablet, download the `.apk` file and open it. Android asks you to allow
 installs from your browser the first time. Then tap a PDF anywhere, choose
 **Open with**, and pick PDF Reader.
 
-**Sync:** follow [Connect your Google Drive](docs/GOOGLE-DRIVE-SETUP.md) once.
+**Sync:** choose **Connect Google Drive** at the bottom of the library page, pick your
+Google account and agree. Your files go to your own Drive. See the
+[privacy policy](https://xincaolibrary-cmd.github.io/PDF-Reader/privacy.html).
+The owner of this copy of the app first follows [the setup guide](docs/GOOGLE-DRIVE-SETUP.md) once.
 
 Opening a PDF adds a copy to the app's library. Your original file is not changed.
 Use the download button to save a copy that has your markups in it.
