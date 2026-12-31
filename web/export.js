@@ -34,7 +34,7 @@ const meet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 // A finished copy. rotations: page -> degrees added. only: the page numbers to keep.
 // open: opens a PDF for drawing, needed when something is redacted.
 // loose: leave ordinary marks out, because they stay editable elsewhere.
-export async function markedCopy(blob, marks, { rotations = new Map(), only = null, open, loose = false, progress } = {}) {
+export async function markedCopy(blob, marks, { rotations = new Map(), only = null, open, loose = false, progress, ai = null } = {}) {
   const { degrees } = await pdfLib();
   if (only) marks = marks.filter(m => only.includes(m.page));
   const boxes = new Map(); for (const { page, item: m } of marks) if (m.k === 'redact') boxes.set(page, [...(boxes.get(page) || []), boxOf(m.p)]);
@@ -47,9 +47,31 @@ export async function markedCopy(blob, marks, { rotations = new Map(), only = nu
   const pages = doc.getPages();
   if (pictures || only) await cut(doc, pages, pictures || new Map(), only);
   for (const [n, r] of rotations) if (r && (!only || only.includes(n))) pages[n - 1].setRotation(degrees(((pages[n - 1].getRotation().angle + r) % 360 + 360) % 360));
+  if (ai?.list.length) {
+    const bad = lostWords(pictures || new Map()), late = new Set(marks.filter(x => x.item.k === 'redact' && x.item.at > ai.at).map(x => x.page)); // what a title may give away
+    await outline(doc, ai.list.filter(b => (!only || only.includes(b.n)) && !late.has(b.n) && !bits(b.title).some(w => bad.has(w))).map(b => ({ ...b, page: pages[b.n - 1] })));
+  }
   if (!loose) await annotate(doc, marks.filter(x => x.item.k !== 'redact' && !under.includes(x)), pages);
   const left = marks.filter(x => x.item.k !== 'redact' && !under.includes(x)).map(x => ({ item: x.item, page: only ? only.indexOf(x.page) + 1 : x.page }));
   return { blob: await pdfBlob(doc), left, redacted: [...boxes.values()].flat().length };
+}
+
+// ---------- the app's bookmarks, written as the PDF's own
+async function outline(doc, list) {
+  if (!list.length) return; const { PDFName: N, PDFHexString, PDFDict } = await pdfLib(), cx = doc.context, cat = doc.catalog, top = { kids: [], level: -1 }, path = [top];
+  for (const b of list) { while (path.at(-1).level >= b.level) path.pop(); const it = { ...b, kids: [] }; path.at(-1).kids.push(it); path.push(it); }
+  const write = (kids, parent) => { // links the items of one level together
+    const refs = kids.map(() => cx.nextRef());
+    kids.forEach((k, i) => { const d = { Title: PDFHexString.fromText(k.title), Parent: parent, Dest: [k.page.ref, 'XYZ', null, k.top, null] }; if (i) d.Prev = refs[i - 1]; if (i < kids.length - 1) d.Next = refs[i + 1];
+      if (k.kids.length) { const r = write(k.kids, refs[i]); Object.assign(d, { First: r[0], Last: r.at(-1), Count: -r.length }); } cx.assign(refs[i], cx.obj(d)); });
+    return refs;
+  };
+  const own = cat.lookup(N.of('Outlines')), last = own instanceof PDFDict && own.lookup(N.of('Last'));
+  if (last instanceof PDFDict) { // the PDF already has bookmarks: add these after them, under one heading
+    const root = cat.get(N.of('Outlines')), prev = own.get(N.of('Last')), [r] = write([{ title: 'AI bookmarks', page: list[0].page, top: null, kids: top.kids }], root);
+    cx.lookup(r).set(N.of('Prev'), prev); last.set(N.of('Next'), r); own.set(N.of('Last'), r); const c = own.get(N.of('Count')); if (c) own.set(N.of('Count'), cx.obj(c.asNumber() + 1)); return;
+  }
+  const root = cx.nextRef(), r = write(top.kids, root); cx.assign(root, cx.obj({ Type: 'Outlines', First: r[0], Last: r.at(-1), Count: r.length })); cat.set(N.of('Outlines'), root);
 }
 
 // ---------- redaction. The page is redrawn as a picture with the areas blacked
@@ -68,6 +90,8 @@ async function picture(pg, boxes) {
   for (const i of (await pg.getTextContent()).items) { if (!i.str?.trim()) continue; const [a, b, c, d, x, y] = i.transform, q = [[0, -.25], [i.width / (Math.hypot(a, b) || 1), 0], [0, 1], [i.width / (Math.hypot(a, b) || 1), 1]].map(([u, v]) => [x + a * u + c * v, y + b * u + d * v]), r = [Math.min(...q.map(p => p[0])), Math.min(...q.map(p => p[1])), Math.max(...q.map(p => p[0])), Math.max(...q.map(p => p[1]))]; if (boxes.some(b => meet(b, r))) words.push(i.str); }
   return { tiles, words };
 }
+const bits = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').flatMap(w => /[\u2e80-\ua4cf\uac00-\ud7a3]/.test(w) ? (w.length < 3 ? [w] : [...w].slice(1).map((c, i) => w[i] + c)) : w.length > 3 || /\d\d/.test(w) ? [w] : []);
+const lostWords = pictures => new Set([...pictures.values()].flatMap(p => p.words.flatMap(bits)));
 // Takes pages or page contents out, along with every other place a PDF can keep the same information.
 async function cut(doc, pages, pictures, only) {
   const { PDFName: N, PDFDict, PDFArray, PDFRef, PDFStream, PDFRawStream, decodePDFRawStream, PDFHexString, PDFString } = window.PDFLib, cx = doc.context, cat = doc.catalog, get = o => o instanceof PDFRef ? cx.lookup(o) : o;
@@ -90,7 +114,7 @@ async function cut(doc, pages, pictures, only) {
   cx.trailerInfo.Info = undefined;
   if (only) cat.delete(N.of('Outlines'));
   else { // bookmarks that share a word with what was removed: better to lose one too many
-    const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim(), bits = t => norm(t).split(' ').flatMap(w => /[\u2e80-\ua4cf\uac00-\ud7a3]/.test(w) ? (w.length < 3 ? [w] : [...w].slice(1).map((c, i) => w[i] + c)) : w.length > 3 || /\d\d/.test(w) ? [w] : []), bad = new Set([...pictures.values()].flatMap(p => p.words.flatMap(bits))), seen = new Set();
+    const bad = lostWords(pictures), seen = new Set();
     const walk = r => { for (let o = get(r); o instanceof PDFDict && !seen.has(o); o = get(o.get(N.of('Next')))) { seen.add(o); const t = get(o.get(N.of('Title'))); if (t instanceof PDFString || t instanceof PDFHexString) { if (bits(t.decodeText()).some(w => bad.has(w))) o.set(N.of('Title'), PDFHexString.fromText('Redacted')); } walk(o.get(N.of('First'))); } };
     walk(get(cat.get(N.of('Outlines')))?.get?.(N.of('First')));
   }

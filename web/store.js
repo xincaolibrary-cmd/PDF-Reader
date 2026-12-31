@@ -2,6 +2,7 @@
 // to the owner's cloud so their other devices can pick it up: their own Google
 // Drive in the installed app, or their Claude account inside Claude.
 import { driveSync } from './drive.js';
+import { tell, hear } from './windows.js';
 import { makeZip, readZip } from './backup.js';
 const LIMIT = 32 * 1024 * 1024; // largest file the cloud space accepts
 const NAMES = ['files', 'books', 'marks'];
@@ -27,6 +28,11 @@ const local = {
   async put(n, k, v) { await ready; return idb ? run(n, 'readwrite', s => s.put(v, k)) : void mem[n].set(k, v); },
   async del(n, k) { await ready; return idb ? run(n, 'readwrite', s => s.delete(k)) : void mem[n].delete(k); },
   async keys(n) { await ready; return idb ? run(n, 'readonly', s => s.getAllKeys()) : [...mem[n].keys()]; },
+  // Read, change and write in one step, so two windows cannot overwrite each other.
+  async mix(n, k, fn) {
+    await ready; if (!idb) { const v = fn(mem[n].get(k)); mem[n].set(k, v); return v; }
+    return new Promise((res, rej) => { let out; const tx = idb.transaction(n, 'readwrite'), s = tx.objectStore(n), g = s.get(k); g.onsuccess = () => { try { s.put(out = fn(g.result), k); } catch (e) { tx.abort(); rej(e); } }; tx.oncomplete = () => res(out); tx.onerror = tx.onabort = () => rej(tx.error); });
+  },
   async all(n) { await ready; return idb ? run(n, 'readonly', s => s.getAll()) : [...mem[n].values()]; },
 };
 
@@ -34,14 +40,14 @@ const local = {
 export const books = new Map();      // id -> book
 let marks = new Map();               // page -> {book, page, items, dirty}, for the open book
 let openId = null, unsubMarks = null;
-const on = { books() {}, marks() {}, status() {} };
+const on = { books() {}, marks() {}, status() {}, drive() {} };
 export const listen = o => Object.assign(on, o);
 
 export let status = { mode: 'connecting', text: 'Connecting to sync…' };
-const say = (mode, text) => { status = { mode, text }; on.status(status); };
+const say = (mode, text) => { status = { mode, text }; on.status(status); if (leading) tell('status', status); };
 
 const stamp = old => Math.max(Date.now(), (old || 0) + 1);
-const copy = o => JSON.parse(JSON.stringify(o));
+const copy = o => o === undefined ? o : JSON.parse(JSON.stringify(o));
 
 export async function init() {
   for (const b of await local.all('books')) books.set(b.id, b);
@@ -59,7 +65,32 @@ export async function hash(buf) {
     return (a >>> 0).toString(16) + (b >>> 0).toString(16) + buf.byteLength.toString(16);
   }
 }
-const saveBook = b => local.put('books', b.id, b);
+// Another window may have saved something newer since this one last looked. Each part of a
+// book keeps its newest value. Only the window that syncs (mine) decides what is in the cloud.
+const PLAIN = ['title', 'name', 'pages', 'size', 'thumb', 'added', 'del', 't'], CLOUD = ['cloud', 'seen', 'asset'];
+function blend(b, o, mine) {
+  if (!o) return b; const newer = o.t > b.t || (o.pt || 0) > (b.pt || 0) || (!b.del && !o.del && (o.ai?.at || 0) > (b.ai?.at || 0));
+  if (o.t > b.t) { for (const k of PLAIN) b[k] = o[k] ?? null; if (b.del) b.ai = null; }
+  if ((o.pt || 0) > (b.pt || 0)) { b.pos = o.pos; b.pt = o.pt; }
+  if (!b.del && !o.del && (o.ai?.at || 0) > (b.ai?.at || 0)) b.ai = o.ai;
+  if (!mine) for (const k of CLOUD) b[k] = o[k] ?? null;
+  b.dirty = mine ? (newer && o.dirty ? 1 : b.dirty) : (b.dirty || o.dirty ? 1 : 0); return b;
+}
+async function saveBook(b, mine = true) {
+  await local.mix('books', b.id, o => copy(blend(b, o, mine || leading))); tell('book', b.id);
+}
+function takeBook(o, mine) { // what is saved here -> what this window knows
+  const b = books.get(o.id); if (!b) return void books.set(o.id, o); const ahead = b.t > o.t || (b.pt || 0) > (o.pt || 0) || (b.ai?.at || 0) > (o.ai?.at || 0);
+  blend(b, o, mine); if (!mine && !ahead) b.dirty = o.dirty;
+}
+// The same for the marks of one page: the newest version of each mark is kept.
+function blendMarks(rec, o) {
+  if (o) for (const [id, it] of Object.entries(o.items)) if (it.t > (rec.items[id]?.t || 0)) { rec.items[id] = it; rec.dirty = rec.dirty.filter(x => x !== id); if (o.dirty.includes(id)) rec.dirty.push(id); }
+  return rec;
+}
+async function saveMarks(rec) {
+  await local.mix('marks', rec.book + ':' + rec.page, o => copy(blendMarks(rec, copy(o)))); tell('marks', rec.book, rec.page);
+}
 
 export async function addBook(id, blob, info) {
   await local.put('files', id, blob);
@@ -68,19 +99,19 @@ export async function addBook(id, blob, info) {
     id, size: blob.size, del: 0, t: stamp(old?.t), dirty: 1 };
   if (old?.del) b.asset = b.cloud = null;
   books.set(id, b);
-  await saveBook(b);
+  await saveBook(b, !old || !!old.del);
   on.books(); queue(500);
   return b;
 }
 export async function editBook(id, change) {
   const b = books.get(id); if (!b) return;
   Object.assign(b, change, { t: stamp(b.t), dirty: 1 });
-  await saveBook(b); on.books(); queue(800);
+  await saveBook(b, false); on.books(); queue(800);
 }
 export async function setPos(id, pos) {
   const b = books.get(id); if (!b || b.del) return;
   Object.assign(b, { pos, pt: stamp(b.pt), dirty: 1 });
-  await saveBook(b); queue(4000);
+  await saveBook(b, false); queue(4000);
 }
 async function dropLocal(id) {
   await local.del('files', id);
@@ -88,8 +119,8 @@ async function dropLocal(id) {
 }
 export async function removeBook(id) {
   const b = books.get(id); if (!b) return;
-  Object.assign(b, { del: 1, thumb: null, t: stamp(b.t), dirty: 1 });
-  await saveBook(b); await dropLocal(id);
+  Object.assign(b, { del: 1, thumb: null, ai: null, t: stamp(b.t), dirty: 1 });
+  await saveBook(b, false); await dropLocal(id);
   on.books(); queue(0);
 }
 export const hasFile = async id => (await local.keys('files')).includes(id);
@@ -128,7 +159,7 @@ export const turned = page => { const i = marks.get(page)?.items.rot; return i &
 export const turnItem = page => { const i = marks.get(page)?.items.rot; return i && !i.del ? i : null; };
 export async function addMarks(id, list) { // marks for a PDF that is not open
   const by = new Map(); for (const { page, item } of list) by.set(page, { ...by.get(page), [item.id]: copy(item) });
-  for (const [page, items] of by) { await mergeMarks(id, page, items); const r = await local.get('marks', id + ':' + page); if (r) { r.dirty = Object.keys(r.items); await local.put('marks', id + ':' + page, r); } }
+  for (const [page, items] of by) { await mergeMarks(id, page, items); const r = await local.get('marks', id + ':' + page); if (r) { r.dirty = Object.keys(r.items); await saveMarks(r); } }
   queue(500);
 }
 export const allItems = () => [...marks.keys()].sort((a, b) => a - b).flatMap(p => items(p).map(item => ({ page: p, item })));
@@ -140,7 +171,7 @@ export function putItem(page, item) {
   rec.items[item.id] = item;
   if (!rec.dirty.includes(item.id)) rec.dirty.push(item.id);
   on.marks(page);
-  local.put('marks', openId + ':' + page, copy(rec)).catch(() => say('error', 'This device is out of space, so new markups are not being saved.'));
+  saveMarks(rec).catch(() => say('error', 'This device is out of space, so new markups are not being saved.'));
   queue(1000);
   return item;
 }
@@ -158,7 +189,7 @@ async function mergeMarks(book, page, remote) {
   for (const [id, it] of Object.entries(rec.items)) if (!rec.dirty.includes(id) && (remote?.[id]?.t || 0) < it.t) { rec.dirty.push(id); changed = true; }
   if (!changed) return;
   if (mine && book === openId) marks.set(page, rec);
-  await local.put('marks', key, copy(rec)).catch(() => {});
+  await saveMarks(rec).catch(() => {});
   if (mine && book === openId) on.marks(page);
 }
 
@@ -172,7 +203,7 @@ try { syncOn = localStorage.getItem('sync') !== 'off'; } catch {}
 export const syncing = () => drive ? true : syncOn;
 
 // ---------- the owner's own drive
-let drive = null;
+let drive = null, lead = null, leading = false;
 const hooks = {
   books, say, saveBook, changed: () => on.books(), localFile: id => local.get('files', id), keyOf: b => b.t + '/' + b.pt,
   async mergeRemote(id, book, pages) {
@@ -189,15 +220,38 @@ const hooks = {
   },
   async markSent(id, sent) {
     const b = books.get(id); if (hooks.keyOf(b) === sent.key) b.dirty = 0; await saveBook(b);
-    for (const r of await hooks.records(id)) { const s = sent.marks[r.page]; if (!s || !r.dirty.length) continue; r.dirty = r.dirty.filter(i => r.items[i].t !== s[i]); await local.put('marks', id + ':' + r.page, copy(r)); }
+    for (const r of await hooks.records(id)) { const s = sent.marks[r.page]; if (!s || !r.dirty.length) continue; r.dirty = r.dirty.filter(i => r.items[i].t !== s[i]); await saveMarks(r); }
   },
 };
 export async function useDrive(provider, fresh) { // null lets go of the drive; what is on this device stays
-  drive?.stop(); drive = null;
+  lead?.abort(); lead = null; leading = false; drive?.stop(); drive = null;
   if (fresh) for (const b of books.values()) { b.cloud = null; b.seen = null; b.dirty = 1; await saveBook(b); }
+  if (fresh !== undefined) tell('drive', !!provider); // the person switched it on or off here
   if (!provider) return say('off', 'Saved on this device only');
-  say('connecting', `Connecting to ${provider.name}…`); drive = driveSync(hooks, provider); drive.queue(0);
+  say('connecting', `Connecting to ${provider.name}…`); const my = lead = new AbortController();
+  if (!navigator.locks) { leading = true; drive = driveSync(hooks, provider); return drive.queue(0); }
+  // One window at a time does the syncing. The others ask it to, and take over when it closes.
+  let t = 0, due = Infinity; const wake = () => { if (!document.hidden) drive.queue(300); };
+  drive = { read: c => provider.read(c), stop() { clearTimeout(t); document.removeEventListener('visibilitychange', wake); },
+    queue(ms) { const at = Date.now() + ms; if (at >= due) return; clearTimeout(t); due = at; t = setTimeout(() => { due = Infinity; tell('sync'); }, ms); } };
+  document.addEventListener('visibilitychange', wake); tell('status?');
+  navigator.locks.request('pdf-reader:sync', { signal: my.signal }, async () => {
+    for (const o of await local.all('books')) takeBook(o);
+    if (my.signal.aborted) return; drive.stop(); leading = true; drive = driveSync(hooks, provider); drive.queue(0);
+    await new Promise(r => my.signal.addEventListener('abort', r));
+  }).catch(e => { if (!my.signal.aborted) console.error(e); });
 }
+hear({
+  async book(id) { const o = await local.get('books', id); if (o) takeBook(o, leading); on.books(); },
+  async marks(id, page) {
+    if (id !== openId) return; const o = await local.get('marks', id + ':' + page); if (!o || id !== openId) return;
+    const rec = marks.get(page) || { book: id, page, items: {}, dirty: [] }; blendMarks(rec, o); marks.set(page, rec); on.marks(page);
+  },
+  sync() { if (leading) drive.queue(0); },
+  'status?'() { if (leading) tell('status', status); },
+  status(s) { if (drive && !leading) { status = s; on.status(s); } },
+  async drive(v) { for (const o of await local.all('books')) takeBook(o); on.drive(v); },
+});
 export const syncNow = () => drive?.queue(0);
 
 // ---------- backup file
@@ -222,7 +276,7 @@ export async function restore(file, progress) {
     if (!old || old.del) { const n = { ...copy(b), del: 0, asset: null, cloud: null, t: stamp(Math.max(b.t, old?.t || 0)), dirty: 1 }; books.set(b.id, n); await saveBook(n); }
     else { mergeBook(b.id, { ...b, asset: null, cloud: null }); old.dirty = 1; await saveBook(old); }
     for (const m of lib.marks.filter(m => m.book === b.id)) await mergeMarks(b.id, m.page, m.items);
-    for (const r of await hooks.records(b.id)) { r.dirty = Object.keys(r.items); await local.put('marks', b.id + ':' + r.page, copy(r)); }
+    for (const r of await hooks.records(b.id)) { r.dirty = Object.keys(r.items); await saveMarks(r); }
   }
   on.books(); queue(500); return lib.books.length;
 }
@@ -270,8 +324,10 @@ function mergeBook(id, r) {
   let ch = false;
   if (r.t > b.t) {
     for (const k of ['title', 'name', 'pages', 'size', 'thumb', 'added', 'del', 't']) b[k] = r[k] ?? null;
-    ch = true; if (r.del) { b.cloud = b.asset = null; dropLocal(id); }
+    ch = true; if (r.del) { b.cloud = b.asset = b.ai = null; dropLocal(id); }
   }
+  // Bookmarks carry their own time, because versions before 2.2.0 do not send them back.
+  if (!b.del && (r.ai?.at || 0) > (b.ai?.at || 0)) { b.ai = copy(r.ai); ch = true; } else if (!b.del && (b.ai?.at || 0) > (r.ai?.at || 0)) { b.dirty = 1; ch = true; }
   for (const k of ['asset', 'cloud']) if (r[k] && !b[k] && !b.del) { b[k] = r[k]; ch = true; }
   if (r.t < b.t || (r.pt || 0) < (b.pt || 0)) { b.dirty = 1; ch = true; } // newer here: send it again
   if ((r.pt || 0) > (b.pt || 0)) { b.pos = copy(r.pos); b.pt = r.pt; ch = true; }
@@ -334,7 +390,7 @@ async function flush() {
         note = `Page ${rec.page} has too many markups to sync. They are safe on this device.`; continue;
       }
       rec.dirty = rec.dirty.filter(id => rec.items[id].t !== send[id]?.t);
-      await local.put('marks', rec.book + ':' + rec.page, copy(rec));
+      await saveMarks(rec);
     }
     wait = 5000;
     if (syncOn) note ? say('error', note) : say('ok', 'Synced between your devices');

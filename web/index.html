@@ -28,6 +28,7 @@
   <section class="shelf">
     <div class="row" id="shelfHead">
       <h2>Library</h2>
+      <label class="check"><input type="checkbox" id="ownWindow"> Open each PDF in its own window</label>
       <input type="search" id="filter" placeholder="Find a title" aria-label="Find a title">
     </div>
     <ul id="books"></ul>
@@ -48,9 +49,9 @@
 
 <div id="reader" hidden>
   <header id="bar">
-    <button class="ic" id="back" data-i="back" aria-label="Back to library"></button>
+    <button class="ic" id="back" data-i="home" aria-label="Back to library"></button>
     <strong id="title"></strong>
-    <label id="where"><input id="pageNo" inputmode="numeric" aria-label="Page number"><span id="pageOf"></span></label>
+    <span id="flip"><button class="ic" id="pageBack" data-i="back" aria-label="Previous page"></button><label id="where"><input id="pageNo" inputmode="numeric" aria-label="Page number"><span id="pageOf"></span></label><button class="ic" id="pageOn" data-i="on" aria-label="Next page"></button></span>
     <span class="grow"></span>
     <span id="zoom"><button class="ic" id="zoomOut" data-i="minus" aria-label="Zoom out"></button><button id="zoomFit" aria-label="Fit page to width"></button><button class="ic" id="zoomIn" data-i="plus" aria-label="Zoom in"></button></span>
     <button class="ic" id="find" data-i="search" aria-label="Search in document"></button>
@@ -58,7 +59,7 @@
     <button class="ic" id="light" data-i="moon" aria-label="Page colour"></button>
     <button class="ic" id="full" data-i="full" aria-label="Full screen"></button>
     <button class="ic" id="save" data-i="save" aria-label="Save a marked-up copy"></button>
-    <button class="ic" id="more" data-i="more" aria-label="Print and pages" aria-haspopup="true"></button>
+    <button class="ic" id="more" data-i="more" aria-label="More" aria-haspopup="true"></button>
   </header>
   <form id="findBar" hidden>
     <input type="search" id="query" placeholder="Search in document" aria-label="Search in document" autocomplete="off">

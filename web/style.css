@@ -61,6 +61,7 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--hot)}
 #title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34vw;padding:0 10px 0 4px}
 .grow{flex:1}
 #where{white-space:nowrap;display:flex;align-items:center;gap:6px;color:var(--soft)}
+#flip{display:flex;align-items:center;flex:none}
 #pageNo{width:52px;height:36px;text-align:center;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 #zoom{display:flex;align-items:center}
 #zoomFit{border:0;background:none;min-width:56px;height:44px;font-variant-numeric:tabular-nums}
@@ -147,7 +148,7 @@ dialog .btn{border-width:1px}
   #rail{width:100%;flex-direction:row;justify-content:space-around;border:0;border-top:1px solid var(--line);padding:4px;gap:0}
   #rail hr{display:none}#rail .ic{width:38px}
   #opts,#selbar{left:50%;bottom:64px;max-width:calc(100% - 16px)}
-  #bar .ic{width:42px}#pageNo{width:44px}
+  #light{display:none}#bar .ic{width:42px}#pageNo{width:44px}
   #resume{grid-template-columns:110px minmax(0,1fr)}
 }
 
@@ -169,6 +170,8 @@ dialog .check{margin-top:12px}dialog input[type=file]{height:1px!important;width
 @media(hover:hover){.mi:hover{background:var(--tint)}}
 #more svg{transform:none}
 .toc small{float:right;color:var(--soft);margin-left:8px;font-variant-numeric:tabular-nums}
+.aibox{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:4px 0 10px}.aibox p{padding:0!important;font-size:14px}.aibox .btn{width:100%;border-width:1px;font-size:15px;margin-bottom:8px}
+dialog a{color:var(--hot)}dialog ol{margin:8px 0 0;padding-left:22px}
 #panelBody .small{font-size:14px;padding:6px 8px}
 #rail .ic{flex:none}
 @media(max-width:680px){#rail{justify-content:flex-start;overflow-x:auto}}
@@ -179,3 +182,4 @@ dialog .check{margin-top:12px}dialog input[type=file]{height:1px!important;width
   #sheets{display:block}.sheet{height:100vh;width:100%;display:flex;align-items:center;justify-content:center;break-after:page;break-inside:avoid;overflow:hidden}.sheet:last-child{break-after:auto}
   .sheet.wide{page:wide;height:100vw}.first-wide .sheet{height:100vw}.first-wide .sheet.wide{height:100vh}.sheet img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}
 }
+@media(max-width:480px){#pageOf{display:none}#bar #flip .ic{width:36px}}

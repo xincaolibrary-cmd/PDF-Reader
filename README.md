@@ -7,7 +7,8 @@ syncs through your own Google Drive.
 
 **Your PDFs are never stored here.** This repository holds only the app's code.
 PDFs and markups stay on your devices and in your own Google Drive. The app has no
-way to send a file to GitHub.
+way to send a file to GitHub. One feature sends text elsewhere, and only when you ask for
+it: AI bookmarks, described below.
 
 ## Install
 
@@ -51,6 +52,9 @@ The key is kept outside this repository. Never upload it here.
 
 ## Good to know
 
+- **Several PDFs at once:** opening a PDF from your files always gives it its own window.
+  In the library, use the three dots beside a PDF, or tick **Open each PDF in its own window**.
+  All windows share one library, and one of them does the syncing for all.
 - **Redact:** drag over what must go. The app shows it shaded and keeps it in your
   library. Copies you save, print or extract have it cut out for good. The whole
   redacted page becomes a picture, so its text can no longer be searched or copied.
@@ -61,6 +65,12 @@ The key is kept outside this repository. Never upload it here.
   To sign on a second device, save the certificate file from the page menu and add it there.
   Never upload that file here.
 - **Contents:** if a PDF has no table of contents, the app builds one from its headings.
+- **AI bookmarks:** in the contents panel, **Make AI bookmarks** sends the PDF's text to
+  Google Gemini after you confirm. With a free key, Google may use that text to improve its
+  products, so do not use it on confidential PDFs. Redacted areas and your markups are not sent.
+  You need your own key from <https://aistudio.google.com/apikey>, added once on each device.
+  The key stays on that device. Never put it in this repository. The bookmarks sync between
+  your devices and are written into copies you save.
 - **Print, turn and extract pages:** in the menu with three dots.
 
 ## Work on it

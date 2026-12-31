@@ -1,5 +1,6 @@
 package app.pdfreader;
 
+import android.app.ActivityManager;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -55,10 +56,12 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Shows the app's pages, which are packed inside it, and does what a page cannot: receive PDFs, save files and sign in to Google. */
+/** Shows the app's pages, which are packed inside it, and does what a page cannot: receive PDFs, save files and sign in to Google.
+    This is the library window. A PDF with its own window is a DocumentActivity. */
 public class MainActivity extends ComponentActivity {
     private static final String HOME = "https://" + WebViewAssetLoader.DEFAULT_DOMAIN + "/www/";
     private static final Scope DRIVE = new Scope("https://www.googleapis.com/auth/drive.file");
@@ -66,6 +69,7 @@ public class MainActivity extends ComponentActivity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private WebView web;
     private boolean ready, full;
+    private String book = ""; // the PDF this window shows, so Android can bring it back after closing the app
     private String waiting; // a PDF that arrived before the page was ready
     private int asked;      // which call from the page a system dialog belongs to
     private ValueCallback<Uri[]> chooser;
@@ -117,7 +121,8 @@ public class MainActivity extends ComponentActivity {
         });
 
         File inbox = new File(getCacheDir(), "inbox");
-        if (state == null) clear(inbox);
+        clear(inbox); // only what is old: another window may be reading its PDF from here
+        clear(getCacheDir());
         inbox.mkdirs();
         WebViewAssetLoader files = new WebViewAssetLoader.Builder()
                 .addPathHandler("/inbox/", new WebViewAssetLoader.InternalStoragePathHandler(this, inbox))
@@ -154,16 +159,24 @@ public class MainActivity extends ComponentActivity {
         });
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
-                web.evaluateJavascript("window.goBack ? goBack() : false", used -> { if (!"true".equals(used)) moveTaskToBack(true); });
+                web.evaluateJavascript("window.goBack ? goBack() : false", used -> { if (!"true".equals(used)) leaveWindow(); });
             }
         });
-        web.loadUrl(HOME + "index.html");
+        book = state != null ? state.getString("book", "") : wanted(getIntent());
+        web.loadUrl(HOME + "index.html" + (book.isEmpty() ? "" : "?book=" + book));
         if (state == null) receive(getIntent());
     }
 
-    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); receive(i); }
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i);
+        String id = wanted(i);
+        if (id.isEmpty()) receive(i); else if (!id.equals(book)) web.evaluateJavascript("window.openBook && openBook('" + id + "')", null); // asked for again after going back to the library here
+    }
     @Override public void onConfigurationChanged(Configuration c) { super.onConfigurationChanged(c); bars(); }
     @Override protected void onDestroy() { web.destroy(); io.shutdown(); super.onDestroy(); }
+
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("book", book); }
+    /** Back on the library page. */
+    protected void leaveWindow() { moveTaskToBack(true); }
 
     private void bars() { // icons in the status bar stay readable in light and dark
         boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -173,6 +186,12 @@ public class MainActivity extends ComponentActivity {
         c.setAppearanceLightNavigationBars(!dark);
     }
 
+    /** The PDF from the library that a new window was opened for. */
+    private static String wanted(Intent i) {
+        Uri u = i == null ? null : i.getData();
+        String id = u != null && "pdfreader".equals(u.getScheme()) && "book".equals(u.getHost()) ? String.valueOf(u.getLastPathSegment()) : "";
+        return id.matches("[0-9a-f]{8,64}") ? id : "";
+    }
     /** A PDF from "Open with" or Share: take a private copy, then tell the page where it is. */
     private void receive(Intent i) {
         if (i == null) return;
@@ -186,7 +205,7 @@ public class MainActivity extends ComponentActivity {
             try (Cursor c = getContentResolver().query(u, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                 if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
             } catch (Exception ignored) { }
-            String file = System.currentTimeMillis() + ".pdf";
+            String file = UUID.randomUUID() + ".pdf";
             try (InputStream in = getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(new File(getCacheDir(), "inbox/" + file))) {
                 copy(in, o);
             } catch (Exception e) { file = "missing"; }
@@ -211,7 +230,7 @@ public class MainActivity extends ComponentActivity {
     }
     private static void clear(File dir) {
         File[] all = dir.listFiles();
-        if (all != null) for (File f : all) f.delete();
+        if (all != null) for (File f : all) if (f.isFile() && f.lastModified() < System.currentTimeMillis() - 86400000L) f.delete();
     }
 
     /** Gives Android the finished PDF to print. */
@@ -240,6 +259,16 @@ public class MainActivity extends ComponentActivity {
             runOnUiThread(() -> { ready = true; if (waiting != null) web.evaluateJavascript(waiting, null); waiting = null; });
         }
         @JavascriptInterface public void openUrl(String url) { runOnUiThread(() -> browse(Uri.parse(url))); }
+        /** Another window: a PDF from the library, or the library itself. Android brings a PDF's window to the front if it has one. */
+        @JavascriptInterface public void openWindow(String id, boolean beside) {
+            Uri u = Uri.parse(id.isEmpty() ? "pdfreader://library/" + UUID.randomUUID() : "pdfreader://book/" + id);
+            Intent i = new Intent(MainActivity.this, DocumentActivity.class).setData(u).addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_NEW_TASK | (beside ? Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT : 0));
+            runOnUiThread(() -> startActivity(i));
+        }
+        /** Which PDF is open here: its title is the window's name in the list of recent apps. */
+        @JavascriptInterface public void showing(String id, String title) {
+            runOnUiThread(() -> { book = id; setTaskDescription(new ActivityManager.TaskDescription(title)); });
+        }
         @JavascriptInterface public void fullScreen() {
             runOnUiThread(() -> {
                 WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), web);
@@ -252,7 +281,8 @@ public class MainActivity extends ComponentActivity {
         // A file on its way out: started, sent in pieces, then saved where the person chooses.
         @JavascriptInterface public void fileStart() throws Exception {
             if (outStream != null) outStream.close();
-            out = new File(getCacheDir(), "outgoing");
+            if (out != null) out.delete();
+            out = new File(getCacheDir(), "outgoing-" + UUID.randomUUID()); // each window has its own
             outStream = new FileOutputStream(out);
         }
         @JavascriptInterface public void filePart(String base64) throws Exception { outStream.write(Base64.decode(base64, Base64.DEFAULT)); }
@@ -270,9 +300,7 @@ public class MainActivity extends ComponentActivity {
         @JavascriptInterface public void filePrint(int id, String name) throws Exception {
             outStream.close();
             outStream = null;
-            File job = new File(getCacheDir(), "printing-" + System.currentTimeMillis() + ".pdf");
-            File[] old = getCacheDir().listFiles((d, n) -> n.startsWith("printing-"));
-            if (old != null) for (File f : old) if (f.lastModified() < System.currentTimeMillis() - 86400000L) f.delete();
+            File job = new File(getCacheDir(), "printing-" + UUID.randomUUID() + ".pdf");
             if (!out.renameTo(job)) { reply(id, "The document could not be printed.", null); return; }
             runOnUiThread(() -> {
                 PrintManager m = (PrintManager) getSystemService(PRINT_SERVICE);

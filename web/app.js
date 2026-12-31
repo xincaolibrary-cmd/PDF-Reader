@@ -6,6 +6,7 @@ import { repository } from './config.js';
 import { arrowHead, outlineOf, cloudCurve, polyOf } from './shapes.js';
 import { fitText, widthOf, FACE, LEAD, PAD } from './text.js';
 import { findHeadings } from './toc.js';
+import * as AI from './ai.js';
 import * as Sign from './sign.js';
 import * as Cert from './certify.js';
 
@@ -23,7 +24,7 @@ const press = (e, v) => e.setAttribute('aria-pressed', !!v);
 
 // ---------- icons
 const ICON = {
-  back: 'M15 5l-7 7 7 7', minus: 'M5 12h14', plus: 'M5 12h14M12 5v14', x: 'M6 6l12 12M18 6L6 18', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6',
+  back: 'M15 5l-7 7 7 7', on: 'M9 5l7 7-7 7', home: 'M4 4h4v16H4zM10 4h4v16h-4zM16 5l4-1 3 15-4 1z', minus: 'M5 12h14', plus: 'M5 12h14M12 5v14', x: 'M6 6l12 12M18 6L6 18', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6',
   search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.5 4.5', list: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01',
   moon: 'M20 14A8.5 8.5 0 0110 4a8.5 8.5 0 1010 10z', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5', save: 'M12 4v11M7 11l5 5 5-5M5 20h14',
   arrow: 'M5 3l14 8-6 2-3 6z', hand: 'M8 13V5.5a1.5 1.5 0 013 0V11M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6a1.5 1.5 0 013 0v8c0 4-2 7-6 7-3 0-4.5-1.5-6-4l-2-3.5c-.8-1.5 1-2.5 2-1.5l2 2',
@@ -41,7 +42,8 @@ const pref = { zoom: 1, light: 'day', finger: true, penSeen: false, arrow: false
   type: { c: '#1c1c1c', fs: 12 }, tbox: { c: '#1c1c1c', fs: 12, fill: false }, redact: {}, sign: { c: '#1f3fd6' }, sigw: 170,
   hl: { c: '#ffd91a' }, pen: { c: '#1f3fd6', w: 2 }, line: { c: '#d92121', w: 2 }, note: { c: '#ffd91a' } };
 try { Object.assign(pref, JSON.parse(local.get('prefs') || '{}')); } catch {}
-const keep = () => { try { local.set('prefs', JSON.stringify(pref)); } catch {} };
+const prefWas = {}; for (const k in pref) prefWas[k] = JSON.stringify(pref[k]);
+const keep = () => { try { const all = JSON.parse(local.get('prefs') || '{}'); for (const k in pref) { const v = JSON.stringify(pref[k]); if (v !== prefWas[k] || !(k in all)) all[k] = pref[k]; prefWas[k] = v; } local.set('prefs', JSON.stringify(all)); } catch {} }; // only what changed here: other windows keep theirs
 const SOFT = [['#ffd91a', 'Yellow'], ['#5fd068', 'Green'], ['#4aa8ff', 'Blue'], ['#ff6fae', 'Pink'], ['#ff9a3d', 'Orange']];
 const INKS = [['#1c1c1c', 'Black'], ['#1f3fd6', 'Blue'], ['#d92121', 'Red'], ['#16803c', 'Green'], ['#8a2be2', 'Purple']];
 const SHAPES = [['rect', 'Rectangle'], ['ellipse', 'Ellipse'], ['tri', 'Triangle'], ['poly', 'Polygon'], ['cloud', 'Cloud'], ['pcloud', 'Cloud with your own corners']];
@@ -88,6 +90,15 @@ async function load(blob, name) {
   return task.promise;
 }
 
+// ---------- windows. Each has its own PDF; what they save is shared, see windows.js.
+function newWindow(id, beside) { // no id: the library
+  if (native?.openWindow) return native.openWindow(id || '', !!beside);
+  const w = Math.min(1200, screen.availWidth - 80), hh = screen.availHeight - 80, k = Math.floor(Math.random() * 5) * 28;
+  window.open(new URL(id ? '?book=' + id : '?library', location.href.split(/[?#]/)[0]), 'pdf-reader-' + Date.now(), `noopener,width=${w},height=${hh},left=${(screen.availLeft || 0) + 20 + k},top=${(screen.availTop || 0) + 10 + k}`);
+}
+const canWindow = !inClaude && (!native || !!native.openWindow) && (!!native || !/Android|iPhone|iPad/.test(navigator.userAgent));
+const pickBook = (id, e) => canWindow && (pref.ownWindow || e?.ctrlKey || e?.metaKey || e?.button === 1) ? newWindow(id) : open(id);
+
 // ---------- library
 const shown = () => [...S.books.values()].filter(b => !b.del).sort((a, b) => Math.max(b.pt, b.added) - Math.max(a.pt, a.added));
 const cover = b => b.thumb?.startsWith('data:image/jpeg;base64,') ? h('img', { src: b.thumb, alt: '' }) : h('span', { className: 'blank', textContent: 'PDF' });
@@ -96,18 +107,19 @@ function drawLibrary() {
   const all = shown(), q = $('filter').value.trim().toLowerCase(), top = all[0];
   $('empty').hidden = !!top; $('resume').hidden = !top; $('shelfHead').hidden = !top; $('filter').hidden = all.length < 6;
   if (top) $('resume').replaceChildren(cover(top), h('div', {}, h('h2', { textContent: top.title }), h('p', { textContent: whereText(top) }),
-    h('button', { className: 'btn strong', textContent: top.pt ? 'Continue reading' : 'Start reading', onclick: () => open(top.id) })));
+    h('button', { className: 'btn strong', textContent: top.pt ? 'Continue reading' : 'Start reading', onclick: e => pickBook(top.id, e) })));
   $('books').replaceChildren(...all.filter(b => !q || b.title.toLowerCase().includes(q)).map(b => h('li', {},
-    h('button', { className: 'open', onclick: () => open(b.id) }, h('span', { className: 'cover' }, cover(b)), h('b', { textContent: b.title }),
+    h('button', { className: 'open', onclick: e => pickBook(b.id, e), onauxclick: e => e.button === 1 && pickBook(b.id, e) }, h('span', { className: 'cover' }, cover(b)), h('b', { textContent: b.title }),
       h('small', { textContent: whereText(b) }), !inClaude || S.canUpload(b) ? null : h('small', { textContent: 'Over 32 MB, not synced' })),
     h('button', { className: 'ic more', onclick: () => menu(b), attrs: { 'aria-label': 'Options for ' + b.title } }, icon('more')))));
 }
 async function menu(b) {
-  const a = await ask({ title: b.title, acts: [['remove', 'Remove'], ['rename', 'Rename'], ['', 'Close']] });
+  const a = await ask({ title: b.title, acts: [['remove', 'Remove'], ['rename', 'Rename'], ...(canWindow ? [['window', 'Open in new window'], ...(native ? [['beside', 'Open side by side']] : [])] : []), ['', 'Close']] });
+  if (a === 'window' || a === 'beside') return newWindow(b.id, a === 'beside');
   if (a === 'rename') { const t = await ask({ title: 'Rename', value: b.title, ok: 'Save' }); if (t?.trim()) S.editBook(b.id, { title: t.trim() }); }
   if (a === 'remove' && await ask({ title: `Remove “${b.title}”?`, text: usesDrive ? 'The PDF and its markups will be removed from this app on all your devices. The PDF goes to the bin in your Google Drive, where you can restore it for 30 days.' : inClaude && S.syncing() ? 'The PDF and its markups will be removed from this app on all your synced devices. This cannot be undone.' : 'The PDF and its markups will be removed from this app. This cannot be undone.', ok: 'Remove' })) S.removeBook(b.id);
 }
-async function add(files, { stay, title, marks } = {}) {
+async function add(files, { stay, show, title, marks } = {}) {
   let last, n = 0;
   for (const f of files) {
     toast(files.length > 1 ? `Adding ${++n} of ${files.length}…` : 'Adding…', 0);
@@ -124,7 +136,7 @@ async function add(files, { stay, title, marks } = {}) {
       d.loadingTask.destroy(); hush();
     } catch (e) { console.error(e); toast(e?.name === 'QuotaExceededError' ? 'This device has no space left for that PDF.' : `“${f.name}” could not be opened as a PDF.`, 7000); }
   }
-  if (last && stay) toast(`Added “${last.title}” to your library.`); else if (last && files.length === 1) open(last.id);
+  if (last && stay) toast(`Added “${last.title}” to your library.`); else if (last && files.length === 1 && !show && pref.ownWindow && canWindow && (native || navigator.userActivation?.isActive)) newWindow(last.id); else if (last && (show || files.length === 1)) open(last.id);
 }
 $('add').onchange = async e => { const f = [...e.target.files]; e.target.value = ''; add(f); };
 $('filter').oninput = drawLibrary;
@@ -146,10 +158,11 @@ async function signIn() { // must run straight from a tap, or the browser blocks
   usesDrive = true; local.set('drive', 'google'); first ? S.useDrive(googleDrive, true) : S.syncNow(); drawSync(S.status);
 }
 const renew = () => { if (usesDrive && S.status.mode === 'signin' && navigator.onLine) signIn(); }; // Google's browser passes last an hour
+const driveChanged = v => { usesDrive = v; S.useDrive(v ? googleDrive : null); drawSync(S.status); }; // in another window
 $('driveOn').onclick = signIn; $('driveNow').onclick = () => S.syncNow();
 $('driveOff').onclick = async () => {
   if (!await ask({ title: 'Disconnect Google Drive?', text: 'Your PDFs and markups stay on this device and in your Drive. Changes will no longer be copied between them.', ok: 'Disconnect' })) return;
-  usesDrive = false; local.del('drive'); googleDrive.signOut(); S.useDrive(null); drawSync(S.status);
+  usesDrive = false; local.del('drive'); googleDrive.signOut(); S.useDrive(null, false); drawSync(S.status);
 };
 $('backup').onclick = async () => {
   toast('Preparing your backup…', 0);
@@ -183,7 +196,7 @@ async function open(id) {
     if (my !== opening) return d.loadingTask.destroy();
     await shut();
     pdf = d; book = b; undoS = []; redoS = [];
-    await S.openMarks(id); headings = null;
+    await S.openMarks(id); headings = null; aim = 0;
     const start = { ...b.pos };
     pages = [];
     // sizes of every page come first, so scrolling and jumping are exact
@@ -193,7 +206,7 @@ async function open(id) {
       if (my !== opening) return;
       some.forEach(vp => { const p = { n: pages.length + 1, vp0: vp }; pages.push(p); turn(p); });
     }
-    $('library').hidden = true; $('reader').hidden = false; $('title').textContent = b.title; $('pageOf').textContent = 'of ' + pages.length;
+    $('library').hidden = true; $('reader').hidden = false; $('title').textContent = document.title = b.title; native?.showing?.(id, b.title); $('pageOf').textContent = 'of ' + pages.length;
     pagesEl.replaceChildren(...pages.map(p => {
       p.el = h('div', { className: 'page' }); p.el.dataset.n = p.n;
       p.el.style.setProperty('--w', p.w); p.el.style.setProperty('--h', p.h); return p.el;
@@ -208,13 +221,14 @@ async function open(id) {
   } catch (e) { if (my === opening) { console.error(e); toast(/destroy/i.test(e?.message) ? 'The PDF was not opened.' : e?.message?.startsWith('T') ? e.message : 'This PDF could not be opened.', 8000); } }
 }
 async function shut() {
-  endType(); hideMenu(); finishPoly(true); closePop(); closeFind(); $('selbar').hidden = true;
+  endType(); hideMenu(); finishPoly(true); closePop(); closeFind(); aiJob?.abort(new Error('closed')); $('selbar').hidden = true;
   if (book) savePos();
   io.disconnect(); pages.forEach(unmount); pages = []; pagesEl.replaceChildren();
   S.closeMarks(); book = null; const d = pdf; pdf = null; await d?.loadingTask.destroy();
 }
 async function leave() {
   opening++; await shut();
+  document.title = 'PDF reader'; native?.showing?.('', 'PDF Reader');
   $('reader').hidden = true; $('library').hidden = false; $('panel').hidden = true;
   try { sessionStorage.removeItem('pdf-reader:open'); } catch {}
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -244,7 +258,8 @@ const pageAt = y => { // page whose box holds content height y
   while (a < b) { const m = (a + b) >> 1; pages[m].el.offsetTop + pages[m].el.offsetHeight + 7 < y ? a = m + 1 : b = m; }
   return pages[a];
 };
-const current = () => pageAt(view.scrollTop + view.clientHeight * .4);
+let aim = 0, aimTop = 0; // the page last jumped to, until something scrolls: several can be on screen at once
+const current = () => aim && Math.abs(view.scrollTop - aimTop) < 2 && pages[aim - 1] || pageAt(view.scrollTop + view.clientHeight * .4);
 function setScale(v, cx, cy) {
   v = clamp(v, fit() * .3, fit() * 8);
   const r = view.getBoundingClientRect(); cx ??= r.left + r.width / 2; cy ??= r.top + r.height / 2;
@@ -258,6 +273,7 @@ function setScale(v, cx, cy) {
 function goto(n, f = 0, center) {
   const p = pages[clamp(n, 1, pages.length) - 1]; if (!p) return;
   view.scrollTop = p.el.offsetTop + f * p.el.offsetHeight - (center ? view.clientHeight * .35 : f ? 0 : 8);
+  aim = p.n; aimTop = view.scrollTop;
   onScroll();
 }
 let posT, frame;
@@ -272,6 +288,7 @@ function onScroll() {
   frame = requestAnimationFrame(() => {
     if (!pages.length) return;
     if (document.activeElement !== $('pageNo')) $('pageNo').value = current().n;
+    $('pageBack').disabled = current().n === 1; $('pageOn').disabled = current().n === pages.length;
     clearTimeout(posT); posT = setTimeout(savePos, 900); paint();
   });
 }
@@ -288,6 +305,7 @@ const sizeWatch = new ResizeObserver(() => {
 sizeWatch.observe(view);
 $('zoomIn').onclick = () => setScale(scale * 1.2); $('zoomOut').onclick = () => setScale(scale / 1.2); $('zoomFit').onclick = () => setScale(fit());
 view.addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); setScale(scale * Math.exp(-clamp(e.deltaY, -60, 60) * .005), e.clientX, e.clientY); } }, { passive: false });
+$('pageBack').onclick = () => goto(current().n - 1); $('pageOn').onclick = () => goto(current().n + 1);
 $('pageNo').onfocus = e => e.target.select();
 $('pageNo').onchange = e => { const n = parseInt(e.target.value, 10); e.target.blur(); n ? goto(n) : onScroll(); };
 $('pageNo').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
@@ -920,22 +938,61 @@ function closeFind() { $('findBar').hidden = true; $('query').value = ''; findRu
 $('find').onclick = () => $('findBar').hidden ? openFind() : closeFind();
 
 // ---------- contents and markups panel
+const jump = x => { const p = pages[x.n - 1]; goto(x.n, x.top != null && p.vp.rotation === 0 ? clamp(toView(p, x.x, x.top)[1] / p.h, 0, 1) : 0); };
+const tocRows = (list, done) => list.map(x => { const b = h('button', { className: 'toc', onclick() { jump(x); done(); } }, h('small', { textContent: x.n }), h('span', { textContent: x.title })); b.style.paddingLeft = 8 + x.level * 16 + 'px'; return b; });
+// Bookmarks by Google Gemini: only on request, with a clear yes each time.
+let aiJob = null, aiSays = '', aiSeen;
+const aiShow = t => { aiSays = t; const e = $('aiSays'); if (e) e.textContent = t; };
+async function geminiKey(why) { // asks for the key -> true if there is one afterwards
+  if (AI.hasKey() && !why) {
+    const a = await ask({ title: 'Google Gemini key', text: 'Your key is on this device only. It is not in your backups, Google Drive or GitHub. Removing it here does not cancel it with Google.', acts: [['', 'Close'], ['drop', 'Remove'], ['new', 'Change']] });
+    if (a === 'drop') { AI.setKey(''); toast('Key removed from this device.'); } if (a !== 'new') return AI.hasKey();
+  }
+  for (;;) {
+    const wait = form('Add your Google Gemini key', why || 'You need your own key from Google. It is free, and you add it once on each device.', [{ name: 'key', label: 'Gemini key', in: { type: 'password', spellcheck: false } }], 'Save');
+    $('ask').querySelector('p').after(h('ol', {}, h('li', {}, 'Open ', h('a', { href: AI.KEY_PAGE, target: '_blank', rel: 'noopener noreferrer', textContent: 'Google AI Studio' }), ' and sign in.'), h('li', { textContent: 'Choose Create API key, then copy the key.' }), h('li', { textContent: 'Paste it here.' })));
+    const v = await wait; if (!v) return false; const k = v.key.trim(); if (/^[\w.-]{20,}$/.test(k)) { AI.setKey(k); return true; } why = 'That does not look like a key. Copy the whole key from Google AI Studio.';
+  }
+}
+async function aiBookmarks() {
+  if (aiJob || !book) return; endType(); closePop();
+  if (!AI.hasKey() && !await geminiKey()) return;
+  if (!book || !await ask({ title: 'Send this PDF’s text to Google?', text: `To make bookmarks, the text of “${book.title}” goes to Google Gemini. With a free key, Google may use it to improve its products, so do not send confidential PDFs. Your markups and redacted areas are not sent.` + (book.ai?.list.length ? ' The new bookmarks replace the ones you have.' : ''), ok: 'Send' })) return;
+  if (!navigator.onLine) return toast('You are offline. Connect to the internet to make AI bookmarks.');
+  const b = book, job = aiJob = new AbortController(), hidden = new Map(); for (const { page, item: m } of S.allItems()) if (m.k === 'redact') hidden.set(page, [...(hidden.get(page) || []), [Math.min(m.p[0], m.p[2]), Math.min(m.p[1], m.p[3]), Math.max(m.p[0], m.p[2]), Math.max(m.p[1], m.p[3])]]);
+  pref.tab = 'toc'; keep(); $('panel').hidden = false; aiSays = 'Reading the PDF…'; drawPanel(); let again = '';
+  try {
+    const list = await AI.makeBookmarks(pdf, { title: b.title, hidden, progress: aiShow, signal: job.signal }); job.signal.throwIfAborted();
+    if (!list) toast('This PDF is a scan with no text inside, so AI bookmarks cannot be made.', 7000);
+    else if (!list.length) toast('Gemini found nothing to bookmark in this PDF.', 7000);
+    else { await S.editBook(b.id, { ai: { at: Date.now(), list } }); toast(`Added ${list.length} bookmark${list.length === 1 ? '' : 's'}.`); }
+  } catch (e) { if (!job.signal.aborted) { console.warn(e); if (e.key) again = e.message; else toast(e.message, 9000); } }
+  finally { if (aiJob === job) aiJob = null; }
+  if (book === b) drawPanel(); if (again && book === b && await geminiKey(again)) aiBookmarks();
+}
+function aiBox() { // the top of the contents panel
+  if (aiJob) return h('div', { className: 'aibox' }, h('button', { className: 'btn', textContent: 'Stop', onclick() { aiJob?.abort(new Error('stopped')); aiJob = null; drawPanel(); } }), h('p', { id: 'aiSays', textContent: aiSays, attrs: { role: 'status' } }));
+  const have = book.ai?.list.length; return h('div', { className: 'aibox' }, h('button', { className: 'btn', textContent: have ? 'Make AI bookmarks again' : 'Make AI bookmarks', onclick: aiBookmarks }),
+    have ? h('button', { className: 'btn', textContent: 'Remove AI bookmarks', onclick() { S.editBook(book.id, { ai: { at: Date.now(), list: [] } }); drawPanel(); } }) : null,
+    h('p', { textContent: 'Sends this PDF’s text to Google Gemini. Free use lets Google learn from it, so avoid confidential PDFs.' }));
+}
 let headings = null; // found by the app when the PDF has no contents of its own
 const KIND = { text: 'Text', sign: 'Signature', redact: 'Redaction', hl: 'Highlight', ink: 'Sketch', line: 'Line', note: 'Note' };
 async function drawPanel() {
   press($('tabToc'), pref.tab === 'toc'); press($('tabMarks'), pref.tab !== 'toc');
   if ($('panel').hidden || !pdf) return; const body = $('panelBody'), doc = pdf, narrow = () => innerWidth <= 900 && ($('panel').hidden = true);
   if (pref.tab === 'toc') {
+    const kept = body.scrollTop, put = (...e) => { const l = book.ai?.list || []; body.replaceChildren(aiBox(), ...(l.length ? [h('h3', { textContent: 'AI bookmarks' }), ...tocRows(l, narrow), ...(own ? [h('h3', { textContent: 'Contents of this PDF' }), ...e] : [])] : e)); body.scrollTop = kept; }; let own = false;
     const o = await doc.getOutline().catch(() => null); if (doc !== pdf || pref.tab !== 'toc') return;
     const walk = (l, d) => l.flatMap(i => { const b = h('button', { className: 'toc', textContent: i.title, onclick() { i.dest && toDest(i.dest); narrow(); } }); b.style.paddingLeft = 8 + d * 16 + 'px'; return [b, ...walk(i.items || [], d + 1)]; });
-    if (o?.length) { body.replaceChildren(...walk(o, 0)); return; }
+    if (o?.length) { own = true; return put(...walk(o, 0)); } if (book.ai?.list.length) return put();
     if (!headings) {
-      const say = h('p', { textContent: 'Building a table of contents…' }); body.replaceChildren(say);
+      const say = h('p', { textContent: 'Building a table of contents…' }); put(say);
       headings = findHeadings(doc, f => { say.textContent = `Building a table of contents… ${Math.round(f * 100)}%`; }, () => doc === pdf).catch(e => { console.error(e); return { list: [] }; });
     }
     const got = await headings; if (!got || doc !== pdf || pref.tab !== 'toc') return;
-    if (!got.list.length) { body.replaceChildren(h('p', { textContent: got.scan ? 'This PDF is a scan with no text inside, so a table of contents cannot be built.' : 'No headings were found in this PDF.' })); return; }
-    body.replaceChildren(h('p', { className: 'small', textContent: 'Built from the headings in this PDF.' }), ...got.list.map(x => { const b = h('button', { className: 'toc', onclick() { const p = pages[x.n - 1]; goto(x.n, clamp((p.vp.rotation === 0 ? toView(p, x.x, x.top)[1] : 0) / p.h, 0, 1)); narrow(); } }, h('span', { textContent: x.title }), h('small', { textContent: x.n })); b.style.paddingLeft = 8 + x.level * 16 + 'px'; return b; })); return;
+    if (!got.list.length) { put(h('p', { textContent: got.scan ? 'This PDF is a scan with no text inside, so a table of contents cannot be built.' : 'No headings were found in this PDF.' })); return; }
+    put(h('p', { className: 'small', textContent: 'Built from the headings in this PDF.' }), ...tocRows(got.list, narrow)); return;
   }
   const all = S.allItems(); let last = 0; const kids = [];
   for (const { page, item: m } of all) {
@@ -968,7 +1025,7 @@ async function sendNative(blob) { // in pieces, so a large file does not have to
 let saving = false;
 const cleanName = t => t.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 100);
 const turns = () => new Map(pages.map(p => [p.n, S.turned(p.n)]).filter(x => x[1]));
-const finished = async (opts = {}) => markedCopy(await S.getFile(book.id), opts.marks || S.allItems(), { rotations: turns(), open: b => load(b, book.title), progress: (i, n) => toast(n > 1 ? `Redacting page ${i} of ${n}…` : 'Redacting…', 0), ...opts });
+const finished = async (opts = {}) => markedCopy(await S.getFile(book.id), opts.marks || S.allItems(), { rotations: turns(), open: b => load(b, book.title), ai: book.ai, progress: (i, n) => toast(n > 1 ? `Redacting page ${i} of ${n}…` : 'Redacting…', 0), ...opts });
 async function busyWith(text, fn) { // one at a time, with errors in plain words
   if (saving || !book) return; saving = true; endType(); closePop(); hideMenu(); toast(text, 0);
   try { await fn(); } catch (e) {
@@ -1063,7 +1120,7 @@ async function certificate() { // add, make, or look after the certificate -> tr
   } catch (e) { console.error(e); toast(e.message, 8000); return false; }
 }
 async function certified(page, m) {
-  if (!Cert.kept() && !await certificate()) return; const c = Cert.kept(), src = await S.getFile(book.id).catch(() => null), old = src && await Cert.signedBefore(src), others = S.allItems().filter(x => x.item.id !== m.id), plain = !others.length && !turns().size; let id, v = {};
+  if (!Cert.kept() && !await certificate()) return; const c = Cert.kept(), src = await S.getFile(book.id).catch(() => null), old = src && await Cert.signedBefore(src), others = S.allItems().filter(x => x.item.id !== m.id), plain = !others.length && !turns().size && (old || !book.ai?.list.length); let id, v = {};
   for (let why = `Signing as ${c.name}. The signed PDF is a new file.` + (old && !plain ? ' This PDF already has a digital signature. Adding your markups will make that earlier signature invalid.' : ''); ;) {
     v = await form('Sign with your certificate', why, [{ name: 'pw', label: 'Certificate password', in: { type: 'password' } }, { name: 'reason', label: 'Reason (optional)', in: { value: v.reason || '' } }, ...(old && plain ? [] : [{ name: 'final', label: 'Certify: allow no changes except more signatures', in: { type: 'checkbox', checked: v.final ?? true } }])], 'Sign'); if (!v) return;
     toast('Checking the certificate…', 0); try { id = await Cert.unlock(c.b64, v.pw); hush(); break; } catch (e) { hush(); why = e.message; }
@@ -1081,7 +1138,7 @@ const hideMenu = () => { $('menu').hidden = true; press($('more'), false); };
 $('more').onclick = () => {
   if (!$('menu').hidden) return hideMenu(); endType(); closePop(); const n = current().n, all = pages.map(p => p.n);
   const it = (t, fn) => h('button', { className: 'mi', textContent: t, onclick() { hideMenu(); fn(); } });
-  $('menu').replaceChildren(it('Print…', print), it('Extract pages…', extract), h('hr'), it(`Turn page ${n} right`, () => rotate([n], 90)), it(`Turn page ${n} left`, () => rotate([n], -90)), it('Turn all pages right', () => rotate(all, 90)), it('Turn all pages left', () => rotate(all, -90)), h('hr'), it('Signing certificate…', () => certificate()));
+  $('menu').replaceChildren(it('Print…', print), it('Extract pages…', extract), it('AI bookmarks…', aiBookmarks), h('hr'), ...(canWindow ? [it('Open another PDF in a new window', () => newWindow()), h('hr')] : []), it(`Turn page ${n} right`, () => rotate([n], 90)), it(`Turn page ${n} left`, () => rotate([n], -90)), it('Turn all pages right', () => rotate(all, 90)), it('Turn all pages left', () => rotate(all, -90)), h('hr'), it('Signing certificate…', () => certificate()), it('Google Gemini key…', () => geminiKey()), $('light').offsetParent ? '' : it('Page colour', () => $('light').click()));
   $('menu').hidden = false; press($('more'), true); $('menu').firstChild.focus();
 };
 addEventListener('pointerdown', e => { if (!$('menu').hidden && !e.target.closest('#menu, #more')) hideMenu(); });
@@ -1100,7 +1157,7 @@ addEventListener('keydown', e => {
   }
   if (k === 'delete' && sel) return [...pop.querySelectorAll('.tx')].find(b => b.textContent === 'Delete').click();
   const t = { v: 'read', m: 'pan', h: 'hl', p: 'pen', l: 'line', s: 'shape', n: 'note', e: 'erase', t: 'type', b: 'tbox', g: 'sign', r: 'redact' }[k]; if (t && !e.altKey) return setTool(t);
-  if (k === 'arrowright') goto(current().n + 1); if (k === 'arrowleft') goto(current().n - 1);
+  if (k === 'arrowright') $('pageOn').click(); if (k === 'arrowleft') $('pageBack').click();
 });
 
 addEventListener('keyup', e => { if (e.key === ' ') { spaceDown = false; view.classList.toggle('pan', tool === 'pan'); } });
@@ -1108,22 +1165,27 @@ addEventListener('keyup', e => { if (e.key === ' ') { spaceDown = false; view.cl
 // ---------- start
 let panelT;
 S.listen({
-  books() { if (!book) drawLibrary(); else if (S.books.get(book.id)?.del) leave(); else $('title').textContent = book.title; },
+  books() { if (!book) drawLibrary(); else if (S.books.get(book.id)?.del) leave(); else { $('title').textContent = document.title = book.title; if (aiSeen !== book.ai?.at) { aiSeen = book.ai?.at; drawPanel(); } } },
   marks(n) { const p = pages[n - 1]; if (p?.el && turn(p)) { const c = scale; scale = fit() * pref.zoom; if (Math.abs(scale - c) > .001) { applyScale(); laterPaint(); } } if (p && sel?.p === p) { const m = S.items(n).find(i => i.id === sel.m.id); if (m) sel.m = m; } drawMarks(p); clearTimeout(panelT); panelT = setTimeout(drawPanel, 200); },
-  status: drawSync,
+  status: drawSync, drive: driveChanged,
 });
 setLight(pref.light);
 await S.init().catch(console.error); drawSync(S.status);
 drawLibrary();
-let was; try { was = sessionStorage.getItem('pdf-reader:open'); } catch {}
-if (was && location.hash === '#reading' && S.books.get(was) && !S.books.get(was).del) open(was);
+$('ownWindow').checked = !!pref.ownWindow; $('ownWindow').parentNode.hidden = !canWindow; $('ownWindow').onchange = e => { pref.ownWindow = e.target.checked; keep(); };
+addEventListener('storage', e => { if (e.key === 'pdf-reader:prefs' && e.newValue) $('ownWindow').checked = pref.ownWindow = !!JSON.parse(e.newValue).ownWindow; });
+let was; const want = new URLSearchParams(location.search), first = want.get('book');
+try { if (location.search) { sessionStorage.removeItem('pdf-reader:open'); history.replaceState(null, '', location.pathname); } was = sessionStorage.getItem('pdf-reader:open'); } catch {}
+if (first && S.books.get(first) && !S.books.get(first).del) open(first);
+else if (was && location.hash === '#reading' && S.books.get(was) && !S.books.get(was).del) open(was);
 if (inClaude) S.connect(); else S.useDrive(usesDrive && googleDrive.ready() ? googleDrive : null);
 $('version').textContent = 'Version ' + self.APP_VERSION;
 
 // ---------- being an installed app
 // PDFs opened from Windows arrive here; from Android through openIncoming.
-window.launchQueue?.setConsumer(async p => { if (p.files?.length) add(await Promise.all(p.files.map(f => f.getFile()))); });
+window.launchQueue?.setConsumer(async p => { if (p.files?.length) add(await Promise.all(p.files.map(f => f.getFile())), { show: true }); });
 window.openIncoming = async (path, name) => { try { const r = await fetch(path); if (!r.ok) throw 0; await add([new File([await r.blob()], name)]); } catch { toast('That PDF could not be read.'); } };
+window.openBook = id => { if (S.books.get(id) && !S.books.get(id).del) open(id); };
 window.goBack = () => { if ($('ask').open) $('ask').close(); else if (typing) endType(); else if (!$('menu').hidden) hideMenu(); else if (sel) closePop(); else if (book) $('back').click(); else return false; return true; };
 native?.ready();
 if (!inClaude && !native && 'serviceWorker' in navigator) {
@@ -1131,7 +1193,7 @@ if (!inClaude && !native && 'serviceWorker' in navigator) {
   const offer = w => { $('version').replaceChildren(h('button', { className: 'btn', textContent: 'Update ready. Restart the app', onclick: () => w.postMessage('update') })); };
   if (reg?.waiting && navigator.serviceWorker.controller) offer(reg.waiting);
   reg?.addEventListener('updatefound', () => { const w = reg.installing; w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) offer(w); }); });
-  const had = navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => had && location.reload());
+  const had = navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { endType(); closePop(); setTimeout(() => location.reload(), 400); } }); // every window restarts together, on the page it was on
 }
 if (native && repository) fetch(`https://api.github.com/repos/${repository}/releases/latest`).then(r => r.json()).then(r => {
   const n = v => v.replace(/^v/, '').split('.').reduce((a, b) => a * 1000 + +b, 0);

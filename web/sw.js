@@ -1,7 +1,7 @@
 // Keeps the whole app on the device so it opens without a connection.
 importScripts('version.js');
 const CACHE = 'pdf-reader-' + self.APP_VERSION, HOME = new URL('./', location.href).href;
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'store.js', 'box.js', 'export.js', 'shapes.js', 'text.js', 'toc.js', 'sign.js', 'certify.js', 'backup.js', 'drive.js', 'providers.js', 'config.js', 'version.js',
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'store.js', 'box.js', 'windows.js', 'export.js', 'shapes.js', 'text.js', 'toc.js', 'ai.js', 'sign.js', 'certify.js', 'backup.js', 'drive.js', 'providers.js', 'config.js', 'version.js',
   'manifest.webmanifest', 'icons/192.png', 'icons/512.png', 'fonts/atkinson-hyperlegible-next-latin-wght-normal.woff2', 'fonts/atkinson-hyperlegible-next-latin-ext-wght-normal.woff2',
   'lib/pdf.js', 'lib/pdf.worker.js', 'lib/pdf-lib.min.js', 'lib/forge.min.js', 'lib/data.json', 'lib/wasm/jbig2_nowasm_fallback.js', 'lib/wasm/openjpeg_nowasm_fallback.js'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))));

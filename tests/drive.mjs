@@ -10,6 +10,11 @@ await B.click('#resume .btn'); await B.waitForSelector('.page canvas'); await un
 await A.click('#resume .btn'); await A.waitForSelector('.page canvas'); await Promise.all([line(A, 560), line(B, 620)]);
 for (let i = 0; i < 3; i++) { await Promise.all([lib(A, 'S=>S.syncNow()'), lib(B, 'S=>S.syncNow()')]); await wait(900); }
 await until('both devices end with all three lines', async () => (await marks(A)).length === 3 && (await marks(B)).length === 3);
+// AI bookmarks reach the other device, and an older version of the app cannot wipe them
+await lib(A, "S=>S.editBook([...S.books.keys()][0],{ai:{at:5,list:[{n:2,x:0,top:null,title:'Sent across',level:0}]}})"); const ai = p => lib(p, 'S=>[...S.books.values()][0].ai?.list[0]?.title'), both = async () => { for (const p of [A, B]) { await lib(p, 'S=>S.syncNow()'); await wait(400); } };
+await until('AI bookmarks sync', async () => { await both(); return await ai(B) === 'Sent across'; });
+const f = [...d.files.values()].find(f => !f.trashed && f.body && /"app":"pdf-reader"/.test(f.body.toString('utf8', 0, 400))), old = JSON.parse(f.body); delete old.book.ai; old.book.title = 'Renamed on 2.1'; old.book.t = Date.now() + 1; f.body = Buffer.from(JSON.stringify(old));
+await until('and survive an older version', async () => { await both(); const t = await lib(B, 'S=>[...S.books.values()][0].title'); return t === 'Renamed on 2.1' && await ai(A) === 'Sent across' && await ai(B) === 'Sent across' && JSON.parse(f.body).book.ai?.at === 5; });
 // trouble
 d.fail = 500; await line(A, 660); await lib(A, 'S=>S.syncNow()'); await until('failure is reported plainly', async () => /could not be reached/.test(await status(A))); d.fail = null; await lib(A, 'S=>S.syncNow()'); await until('caught up afterwards', async () => { await lib(B, 'S=>S.syncNow()'); await wait(300); return (await marks(B)).length === 4; });
 // sign-in expiry in a new session: no surprise window, just a button

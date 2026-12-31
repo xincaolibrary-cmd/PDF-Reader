@@ -13,7 +13,8 @@ export function driveSync(S, drive) {
   function queue(ms = 0) {
     if (stopped) return; if (busy) { again = true; return; }
     const at = Date.now() + ms; if (at >= due) return;
-    clearTimeout(timer); due = at; timer = setTimeout(() => { due = Infinity; run(); }, ms);
+    clearTimeout(timer); due = at; const go = () => { due = Infinity; run(); };
+    if (!ms && document.hidden) go(); else timer = setTimeout(go, ms); // a hidden window's timers can run a minute late
   }
   async function run() {
     busy = true; let next = 60000;

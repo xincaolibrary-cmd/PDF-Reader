@@ -3,6 +3,7 @@
 import { googleClientId } from './config.js';
 import { Conflict, SignIn } from './drive.js';
 import { box } from './box.js';
+import { tell, hear } from './windows.js';
 
 const native = window.Native; // the Android app's bridge, see MainActivity.java
 const get = k => { try { return JSON.parse(box.get(k)); } catch { return null; } };
@@ -27,6 +28,8 @@ async function call(token, url, o = {}) {
 // ---------- Google Drive
 const G = 'https://www.googleapis.com/drive/v3/files', GU = 'https://www.googleapis.com/upload/drive/v3/files', GS = 'https://www.googleapis.com/auth/drive.file';
 let gToken = null, gClient = null;
+hear({ pass(t) { if (t.until > (gToken?.until || 0)) gToken = t; }, 'pass?'() { if (gToken?.until > Date.now()) tell('pass', gToken); }, 'pass-'() { gToken = null; } }); // one sign-in serves every window
+if (!native) tell('pass?');
 const gsi = () => window.google?.accounts?.oauth2 ? Promise.resolve() : new Promise((ok, no) => document.head.append(Object.assign(document.createElement('script'), { src: 'https://accounts.google.com/gsi/client', onload: ok, onerror: () => no(new Error('offline')) })));
 async function googleToken(fresh, tapped) {
   if (!fresh && gToken?.until > Date.now()) return gToken.value;
@@ -39,14 +42,14 @@ async function googleToken(fresh, tapped) {
   await gsi();
   return new Promise((ok, no) => {
     gClient ||= google.accounts.oauth2.initTokenClient({ client_id: googleClientId, scope: GS, callback() {} });
-    gClient.callback = r => { if (!r.access_token) return no(new SignIn()); gToken = { value: r.access_token, until: Date.now() + (r.expires_in - 120) * 1000 }; ok(gToken.value); };
+    gClient.callback = r => { if (!r.access_token) return no(new SignIn()); gToken = { value: r.access_token, until: Date.now() + (r.expires_in - 120) * 1000 }; tell('pass', gToken); ok(gToken.value); };
     gClient.error_callback = () => no(new SignIn()); gClient.requestAccessToken({ prompt: '' });
   });
 }
 export const googleDrive = {
   name: 'Google Drive', ready: () => !!(native || googleClientId),
   signIn: () => googleToken(false, true),
-  signOut() { gToken = null; set('google-folders', null); },
+  signOut() { gToken = null; tell('pass-'); set('google-folders', null); },
   async folder(kind) {
     const saved = get('google-folders') || {}; if (saved[kind]) return saved[kind];
     const name = kind === 'pdf' ? 'PDF Reader' : 'App data', parent = kind === 'pdf' ? 'root' : await this.folder('pdf');
